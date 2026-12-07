@@ -133,6 +133,19 @@ cd backend
 python test_smoke.py
 ```
 
+## End-to-end tests
+
+Playwright tests run against the live deployment — landing, auth,
+dashboard, public menu and the API. See
+[`e2e/README.md`](e2e/README.md) for how to run them:
+
+```bash
+cd e2e
+npm install
+npx playwright install chromium
+npm test
+```
+
 ## Deploy (all free)
 
 **Backend — Render**
