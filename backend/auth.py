@@ -51,7 +51,10 @@ def verify_supabase_token(token: str) -> dict:
         claims = jwt.decode(
             token,
             signing_key.key,
-            algorithms=["RS256"],
+            # Supabase signs newer projects with ES256 and older ones with
+            # RS256 — accept both, or logins on ES256 projects fail with
+            # "Invalid token" even though the token is genuine.
+            algorithms=["ES256", "RS256"],
             audience="authenticated",
             issuer=f"{SUPABASE_URL}/auth/v1",
         )
