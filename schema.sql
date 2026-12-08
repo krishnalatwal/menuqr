@@ -91,6 +91,20 @@ create index if not exists idx_orders_restaurant_time
 create index if not exists idx_orders_restaurant_status
   on public.orders (restaurant_id, status);
 
+-- Fixed-price bundles of 2–3 dishes, shown as one card on the public menu.
+-- (Created before order_items: order_items has a FK to combos.)
+create table if not exists public.combos (
+  id uuid primary key default gen_random_uuid(),
+  restaurant_id uuid not null references public.restaurants (id) on delete cascade,
+  name text not null,
+  item_ids jsonb not null default '[]'::jsonb,
+  price_paise integer not null default 0 check (price_paise >= 0),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+create index if not exists idx_combos_restaurant
+  on public.combos (restaurant_id);
+
 create table if not exists public.order_items (
   id uuid primary key default gen_random_uuid(),
   order_id uuid not null references public.orders (id) on delete cascade,
@@ -103,19 +117,6 @@ create table if not exists public.order_items (
 );
 create index if not exists idx_order_items_order
   on public.order_items (order_id);
-
--- Fixed-price bundles of 2–3 dishes, shown as one card on the public menu.
-create table if not exists public.combos (
-  id uuid primary key default gen_random_uuid(),
-  restaurant_id uuid not null references public.restaurants (id) on delete cascade,
-  name text not null,
-  item_ids jsonb not null default '[]'::jsonb,
-  price_paise integer not null default 0 check (price_paise >= 0),
-  active boolean not null default true,
-  created_at timestamptz not null default now()
-);
-create index if not exists idx_combos_restaurant
-  on public.combos (restaurant_id);
 
 -- Today's special price for one dish. One row per item; `date` is the
 -- YYYY-MM-DD day it applies to. A special counts only when active and the
