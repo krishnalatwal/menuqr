@@ -517,7 +517,15 @@ function OrdersSection() {
       setTodayOrders(today);
       setError("");
     } catch (e) {
-      setError(e.message);
+      // A 404 means the backend has no orders endpoint yet (Phase 1) —
+      // treat it as "no orders" rather than an error.
+      if (e.status === 404) {
+        setOrders([]);
+        setTodayOrders([]);
+        setError("");
+      } else {
+        setError(e.message);
+      }
     } finally {
       setLoading(false);
     }
@@ -691,7 +699,13 @@ function CombosSection() {
       setCombos(cs);
       setItems(allItems);
     } catch (e) {
-      setError(e.message);
+      // A 404 means the backend has no combos endpoint yet (Phase 1) —
+      // treat it as "no combos" rather than an error.
+      if (e.status === 404) {
+        setCombos([]);
+      } else {
+        setError(e.message);
+      }
     } finally {
       setLoaded(true);
     }
@@ -910,28 +924,46 @@ export default function DashboardPage() {
 
   const loadAll = useCallback(async () => {
     setError("");
+    // Only a 404 from /me itself means "no restaurant yet" (show setup).
+    // A 404 from any later call must not wipe the restaurant we just got.
     try {
       const me = await apiGet("/api/restaurants/me", { auth: true });
       setRestaurant(me);
-      const [cats, allItems, todaySpecials] = await Promise.all([
-        apiGet("/api/restaurants/me/categories", { auth: true }),
-        apiGet("/api/restaurants/me/items", { auth: true }),
-        apiGet("/api/restaurants/me/specials", { auth: true }),
-      ]);
-      setCategories(cats);
-      setItems(allItems);
-      const specialMap = {};
-      for (const s of todaySpecials) specialMap[s.item_id] = s.special_price_paise;
-      setSpecials(specialMap);
     } catch (e) {
       if (e.status === 404) {
         setRestaurant(null);
       } else {
         setError(e.message);
       }
-    } finally {
       setLoading(false);
+      return;
     }
+    try {
+      const [cats, allItems] = await Promise.all([
+        apiGet("/api/restaurants/me/categories", { auth: true }),
+        apiGet("/api/restaurants/me/items", { auth: true }),
+      ]);
+      setCategories(cats);
+      setItems(allItems);
+    } catch (e) {
+      setError(e.message);
+      setLoading(false);
+      return;
+    }
+    // Specials live on the Phase 2 backend. An older backend answers 404
+    // for /specials — that means "no specials", not "no restaurant".
+    try {
+      const todaySpecials = await apiGet("/api/restaurants/me/specials", {
+        auth: true,
+      });
+      const specialMap = {};
+      for (const s of todaySpecials) specialMap[s.item_id] = s.special_price_paise;
+      setSpecials(specialMap);
+    } catch (e) {
+      if (e.status !== 404) setError(e.message);
+      setSpecials({});
+    }
+    setLoading(false);
   }, []);
 
   useEffect(() => {
