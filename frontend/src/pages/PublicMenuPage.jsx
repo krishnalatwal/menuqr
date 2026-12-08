@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { API_BASE, apiGet, apiPost } from "../lib/api";
-import { formatPaise } from "../lib/format";
+import { formatPaise, formatPickupTime, PICKUP_SLOTS } from "../lib/format";
 import { ErrorBox, SpiceDots, Spinner, VegMark } from "../components/ui";
 
 function SearchIcon() {
@@ -88,6 +88,15 @@ function Stepper({ qty, onChange }) {
   );
 }
 
+function orderTitle(order) {
+  if (order.order_type === "takeaway") {
+    return `Order #${order.number} · Takeaway${
+      order.pickup_time ? ` · ready by ${formatPickupTime(order.pickup_time)}` : ""
+    }`;
+  }
+  return `Order #${order.number} · Table ${order.table_no}`;
+}
+
 export default function PublicMenuPage() {
   const { slug } = useParams();
   const [searchParams] = useSearchParams();
@@ -104,6 +113,8 @@ export default function PublicMenuPage() {
   // --- ordering state ---
   const [cart, setCart] = useState({});
   const [cartOpen, setCartOpen] = useState(false);
+  const [orderType, setOrderType] = useState("dine_in");
+  const [pickupMinutes, setPickupMinutes] = useState(30);
   const [tableNo, setTableNo] = useState(searchParams.get("t") || "");
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
@@ -112,6 +123,19 @@ export default function PublicMenuPage() {
   const [upiRef, setUpiRef] = useState("");
   const [placing, setPlacing] = useState(false);
   const [orderError, setOrderError] = useState("");
+  // --- Phase 4: coupons + loyalty ---
+  const [couponCode, setCouponCode] = useState("");
+  const [couponApplied, setCouponApplied] = useState(null);
+  const [couponMsg, setCouponMsg] = useState("");
+  const [couponBusy, setCouponBusy] = useState(false);
+  const [loyalty, setLoyalty] = useState(null);
+  const [loyaltyBusy, setLoyaltyBusy] = useState(false);
+  const [redeemReward, setRedeemReward] = useState(false);
+  // --- Phase 4: ratings + feedback (after the order is served) ---
+  const [myRatings, setMyRatings] = useState({});
+  const [feedbackText, setFeedbackText] = useState("");
+  const [ratedDone, setRatedDone] = useState(false);
+  const [ratingBusy, setRatingBusy] = useState(false);
 
   useEffect(() => {
     setLoading(true);
@@ -224,6 +248,18 @@ export default function PublicMenuPage() {
     return map;
   }, [menu]);
 
+  // Phase 4: per-dish rating averages, keyed by item id.
+  const ratingByItem = useMemo(() => {
+    const map = {};
+    for (const r of menu?.ratings ?? []) map[r.item_id] = r;
+    return map;
+  }, [menu]);
+
+  // A dish is sold out when the owner turned it off OR its stock ran out.
+  function isSoldOut(item) {
+    return !item.in_stock || (item.stock_qty != null && item.stock_qty <= 0);
+  }
+
   const itemNames = useMemo(() => {
     const map = {};
     for (const c of menu?.categories ?? []) {
@@ -296,10 +332,12 @@ export default function PublicMenuPage() {
 
   async function placeOrder() {
     setOrderError("");
-    const table = parseInt(tableNo, 10);
-    if (!Number.isInteger(table) || table < 1 || table > 999) {
-      setOrderError("Please enter your table number (1–999).");
-      return;
+    if (orderType === "dine_in") {
+      const table = parseInt(tableNo, 10);
+      if (!Number.isInteger(table) || table < 1 || table > 999) {
+        setOrderError("Please enter your table number (1–999).");
+        return;
+      }
     }
     if (cartLines.length === 0) {
       setOrderError("Your cart is empty.");
@@ -308,9 +346,14 @@ export default function PublicMenuPage() {
     setPlacing(true);
     try {
       const data = await apiPost(`/api/r/${slug}/orders`, {
-        table_no: table,
+        order_type: orderType,
+        ...(orderType === "dine_in"
+          ? { table_no: parseInt(tableNo, 10) }
+          : { pickup_minutes: pickupMinutes }),
         customer_name: customerName.trim(),
         customer_phone: customerPhone.trim(),
+        coupon_code: couponApplied?.code ?? "",
+        redeem_reward: redeemReward,
         items: cartLines.map((l) => ({
           ...(l.kind === "item"
             ? { item_id: l.id }
@@ -324,11 +367,84 @@ export default function PublicMenuPage() {
       setUpiRef("");
       setCart({});
       setCartOpen(false);
+      setCouponApplied(null);
+      setCouponCode("");
+      setCouponMsg("");
+      setRedeemReward(false);
+      setMyRatings({});
+      setFeedbackText("");
+      setRatedDone(false);
       sessionStorage.setItem(`menuqr-order:${slug}`, data.id);
     } catch (e) {
       setOrderError(e.message || "Could not place the order. Please try again.");
     } finally {
       setPlacing(false);
+    }
+  }
+
+  async function applyCoupon() {
+    const code = couponCode.trim();
+    if (!code) return;
+    setCouponMsg("");
+    setCouponBusy(true);
+    try {
+      const result = await apiPost(`/api/r/${slug}/coupons/validate`, {
+        code,
+        subtotal_paise: cartTotal,
+      });
+      if (result.valid) {
+        setCouponApplied(result);
+        setCouponMsg(result.message);
+      } else {
+        setCouponApplied(null);
+        setCouponMsg(result.message);
+      }
+    } catch (e) {
+      setCouponMsg(e.message || "Could not check that coupon.");
+    } finally {
+      setCouponBusy(false);
+    }
+  }
+
+  async function checkStamps() {
+    if (!customerPhone.trim()) return;
+    setLoyaltyBusy(true);
+    try {
+      const data = await apiGet(
+        `/api/r/${slug}/loyalty?phone=${encodeURIComponent(customerPhone.trim())}`,
+      );
+      setLoyalty(data);
+    } catch (e) {
+      setLoyalty(null);
+      setOrderError(e.message || "Could not check your stamps.");
+    } finally {
+      setLoyaltyBusy(false);
+    }
+  }
+
+  async function submitRating() {
+    const ratings = Object.entries(myRatings).map(([item_id, stars]) => ({
+      item_id,
+      stars,
+    }));
+    if (ratings.length === 0 && !feedbackText.trim()) return;
+    setRatingBusy(true);
+    try {
+      if (ratings.length > 0) {
+        await apiPost(`/api/r/${slug}/orders/${order.id}/rate`, { ratings });
+      }
+      if (feedbackText.trim()) {
+        const updated = await apiPost(
+          `/api/r/${slug}/orders/${order.id}/feedback`,
+          { comment: feedbackText.trim() },
+        );
+        setOrder(updated);
+      }
+      setRatedDone(true);
+    } catch (e) {
+      setOrderError(e.message || "Could not save your rating.");
+    } finally {
+      setRatingBusy(false);
     }
   }
 
@@ -387,9 +503,18 @@ export default function PublicMenuPage() {
           Order placed
         </p>
         <h1 className="mt-2 text-center text-3xl font-bold">
-          Order #{order.number} · Table {order.table_no}
+          {orderTitle(order)}
         </h1>
         <p className="mt-2 text-center text-sm text-stone-600">
+          {order.discount_paise > 0 ? (
+            <>
+              <span className="text-green-700">
+                Coupon {order.coupon_code} saved you{" "}
+                {formatPaise(order.discount_paise)}
+              </span>
+              <br />
+            </>
+          ) : null}
           Total to pay: <strong className="text-stone-900">{formatPaise(order.total_paise)}</strong>
         </p>
 
@@ -470,7 +595,7 @@ export default function PublicMenuPage() {
           {restaurant.name}
         </p>
         <h1 className="mt-2 text-center text-3xl font-bold">
-          Order #{order.number} · Table {order.table_no}
+          {orderTitle(order)}
         </h1>
 
         {cancelled ? (
@@ -553,6 +678,101 @@ export default function PublicMenuPage() {
             </p>
           ) : null}
         </div>
+
+        {/* Loyalty stamps for this order's phone number. */}
+        {order.loyalty_stamps != null && order.reward_dish_name ? (
+          <div className="mx-auto mt-4 max-w-md rounded-2xl border border-amber-200 bg-amber-50 p-5 shadow-sm">
+            <p className="text-sm font-bold text-amber-900">
+              ⭐ {order.loyalty_stamps}{" "}
+              {order.loyalty_stamps === 1 ? "stamp" : "stamps"} earned
+            </p>
+            <p className="mt-1 text-sm text-amber-800">
+              {order.reward_available
+                ? `You have a free ${order.reward_dish_name} waiting — use it on your next order.`
+                : `${Math.max(0, order.reward_every - order.loyalty_stamps)} more served order${order.reward_every - order.loyalty_stamps === 1 ? "" : "s"} until a free ${order.reward_dish_name}.`}
+            </p>
+            <div className="mt-3 flex gap-1">
+              {Array.from({ length: order.reward_every }, (_, i) => i + 1).map((n) => (
+                <span
+                  key={n}
+                  className={`h-2.5 flex-1 rounded-full ${
+                    n <= order.loyalty_stamps ? "bg-amber-500" : "bg-amber-200"
+                  }`}
+                />
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {/* Rate the dishes + leave feedback, once the order is served. */}
+        {order.status === "served" && !cancelled ? (
+          ratedDone ? (
+            <div className="mx-auto mt-4 max-w-md rounded-2xl border border-green-200 bg-green-50 p-5 text-center shadow-sm">
+              <p className="text-sm font-bold text-green-900">
+                Thanks for the feedback! 🙏
+              </p>
+              <p className="mt-1 text-xs text-green-800">
+                Your ratings help other customers pick their dishes.
+              </p>
+            </div>
+          ) : (
+            <div className="mx-auto mt-4 max-w-md rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
+              <h2 className="font-bold">How was your food?</h2>
+              <p className="mt-0.5 text-xs text-stone-500">
+                Tap the stars for each dish — it helps other customers.
+              </p>
+              <ul className="mt-3 space-y-3">
+                {order.items
+                  .filter((line) => line.item_id)
+                  .map((line) => (
+                    <li
+                      key={line.id}
+                      className="flex items-center justify-between gap-3"
+                    >
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                        {line.name}
+                      </span>
+                      <span className="flex shrink-0 gap-0.5" role="group" aria-label={`Rate ${line.name}`}>
+                        {[1, 2, 3, 4, 5].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() =>
+                              setMyRatings((r) => ({ ...r, [line.item_id]: n }))
+                            }
+                            aria-label={`${n} star${n > 1 ? "s" : ""}`}
+                            className={`text-xl leading-none ${
+                              (myRatings[line.item_id] ?? 0) >= n
+                                ? "text-amber-500"
+                                : "text-stone-300"
+                            }`}
+                          >
+                            ★
+                          </button>
+                        ))}
+                      </span>
+                    </li>
+                  ))}
+              </ul>
+              <textarea
+                value={feedbackText}
+                onChange={(e) => setFeedbackText(e.target.value)}
+                placeholder="Anything to tell the kitchen? (optional)"
+                rows={2}
+                className="mt-3 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-green-700 focus:ring-2 focus:ring-green-700/20"
+              />
+              <ErrorBox message={orderError} />
+              <button
+                type="button"
+                onClick={submitRating}
+                disabled={ratingBusy}
+                className="mt-3 w-full rounded-lg bg-green-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-green-800 disabled:opacity-50"
+              >
+                {ratingBusy ? "Saving…" : "Send rating"}
+              </button>
+            </div>
+          )
+        ) : null}
 
         <div className="mx-auto mt-6 flex max-w-md flex-col gap-2">
           {order.payment_status === "unpaid" && restaurant.upi_id ? (
@@ -770,10 +990,14 @@ export default function PublicMenuPage() {
                 const price = effectivePrice(item);
                 const key = `item:${item.id}`;
                 const qty = cart[key]?.qty ?? 0;
+                const soldOut = isSoldOut(item);
+                const rating = ratingByItem[item.id];
+                const topRated =
+                  rating && rating.avg_stars >= 4.5 && rating.count >= 2;
                 return (
                   <article
                     key={item.id}
-                    className={item.in_stock ? "" : "opacity-60"}
+                    className={soldOut ? "opacity-60" : ""}
                   >
                     <div className="flex items-start gap-4 py-5">
                       {item.photo_url ? (
@@ -808,6 +1032,11 @@ export default function PublicMenuPage() {
                               Bestseller
                             </span>
                           ) : null}
+                          {topRated ? (
+                            <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                              ★ Top rated
+                            </span>
+                          ) : null}
                           {special !== undefined ? (
                             <span className="shrink-0 rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-bold text-orange-800">
                               Today&rsquo;s special
@@ -826,8 +1055,13 @@ export default function PublicMenuPage() {
                         <span className="mt-1.5 flex items-center gap-2 text-xs text-stone-500">
                           <SpiceDots spice={item.spice} />
                           {item.spice > 0 ? <span>Spicy</span> : null}
+                          {rating ? (
+                            <span className="font-semibold text-amber-700">
+                              ★ {rating.avg_stars.toFixed(1)} ({rating.count})
+                            </span>
+                          ) : null}
                         </span>
-                        {!item.in_stock ? (
+                        {soldOut ? (
                           <span className="mt-1 block text-xs font-bold text-stone-500">
                             Sold out right now
                           </span>
@@ -848,7 +1082,7 @@ export default function PublicMenuPage() {
                             formatPaise(price)
                           )}
                         </span>
-                        {item.in_stock ? (
+                        {soldOut ? null : (
                           <Stepper
                             qty={qty}
                             onChange={(n) =>
@@ -859,7 +1093,7 @@ export default function PublicMenuPage() {
                                   : setLineQty(key, n)
                             }
                           />
-                        ) : null}
+                        )}
                       </span>
                     </div>
                   </article>
@@ -885,7 +1119,11 @@ export default function PublicMenuPage() {
             <span className="text-sm font-semibold">
               {cartCount} {cartCount === 1 ? "item" : "items"} ·{" "}
               {formatPaise(cartTotal)}
-              {tableNo ? ` · Table ${tableNo}` : ""}
+              {orderType === "dine_in"
+                ? tableNo
+                  ? ` · Table ${tableNo}`
+                  : ""
+                : ` · Takeaway ${pickupMinutes} min`}
             </span>
             <button
               type="button"
@@ -918,42 +1156,144 @@ export default function PublicMenuPage() {
               </button>
             </div>
 
-            <div className="mt-4 grid gap-3 sm:grid-cols-3">
-              <label className="block">
+            <div className="mt-4 space-y-3">
+              <div>
                 <span className="mb-1 block text-sm font-medium text-stone-700">
-                  Table number *
+                  How are you ordering?
                 </span>
-                <input
-                  value={tableNo}
-                  onChange={(e) => setTableNo(e.target.value.replace(/\D/g, ""))}
-                  inputMode="numeric"
-                  placeholder="e.g. 4"
-                  className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-green-700 focus:ring-2 focus:ring-green-700/20"
-                />
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-sm font-medium text-stone-700">
-                  Your name (optional)
+                <span
+                  className="flex items-center rounded-lg border border-stone-300 bg-white p-0.5 text-sm font-semibold"
+                  role="group"
+                  aria-label="Order type"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setOrderType("dine_in")}
+                    aria-pressed={orderType === "dine_in"}
+                    className={`flex-1 rounded-md px-3 py-2 ${
+                      orderType === "dine_in" ? "bg-green-700 text-white" : "text-stone-700"
+                    }`}
+                  >
+                    Dine-in
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOrderType("takeaway")}
+                    aria-pressed={orderType === "takeaway"}
+                    className={`flex-1 rounded-md px-3 py-2 ${
+                      orderType === "takeaway" ? "bg-green-700 text-white" : "text-stone-700"
+                    }`}
+                  >
+                    Takeaway
+                  </button>
                 </span>
-                <input
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  placeholder="For the kitchen to call out"
-                  className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-green-700 focus:ring-2 focus:ring-green-700/20"
-                />
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-sm font-medium text-stone-700">
-                  Phone (optional)
-                </span>
-                <input
-                  value={customerPhone}
-                  onChange={(e) => setCustomerPhone(e.target.value)}
-                  inputMode="tel"
-                  placeholder="So the kitchen can call you"
-                  className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-green-700 focus:ring-2 focus:ring-green-700/20"
-                />
-              </label>
+              </div>
+
+              {orderType === "dine_in" ? (
+                <label className="block">
+                  <span className="mb-1 block text-sm font-medium text-stone-700">
+                    Table number *
+                  </span>
+                  <input
+                    value={tableNo}
+                    onChange={(e) => setTableNo(e.target.value.replace(/\D/g, ""))}
+                    inputMode="numeric"
+                    placeholder="e.g. 4"
+                    className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-green-700 focus:ring-2 focus:ring-green-700/20"
+                  />
+                </label>
+              ) : (
+                <div>
+                  <span className="mb-1 block text-sm font-medium text-stone-700">
+                    Pickup in
+                  </span>
+                  <span className="flex gap-2" role="group" aria-label="Pickup time">
+                    {PICKUP_SLOTS.map((mins) => (
+                      <button
+                        key={mins}
+                        type="button"
+                        onClick={() => setPickupMinutes(mins)}
+                        aria-pressed={pickupMinutes === mins}
+                        className={`flex-1 rounded-lg px-3 py-2 text-sm font-semibold ${
+                          pickupMinutes === mins
+                            ? "bg-green-700 text-white"
+                            : "border border-stone-300 bg-white text-stone-700"
+                        }`}
+                      >
+                        {mins} min
+                      </button>
+                    ))}
+                  </span>
+                </div>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block text-sm font-medium text-stone-700">
+                    Your name (optional)
+                  </span>
+                  <input
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="For the kitchen to call out"
+                    className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-green-700 focus:ring-2 focus:ring-green-700/20"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-sm font-medium text-stone-700">
+                    Phone (optional)
+                  </span>
+                  <input
+                    value={customerPhone}
+                    onChange={(e) => {
+                      setCustomerPhone(e.target.value);
+                      setLoyalty(null);
+                      setRedeemReward(false);
+                    }}
+                    inputMode="tel"
+                    placeholder="So the kitchen can call you"
+                    className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-green-700 focus:ring-2 focus:ring-green-700/20"
+                  />
+                </label>
+              </div>
+
+              {customerPhone.trim() ? (
+                <div className="rounded-lg bg-amber-50 px-3 py-2">
+                  {loyalty ? (
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <span className="font-semibold text-amber-900">
+                        ⭐ {loyalty.stamps} {loyalty.stamps === 1 ? "stamp" : "stamps"}
+                      </span>
+                      {loyalty.reward_available && loyalty.reward_dish_name ? (
+                        <label className="flex cursor-pointer items-center gap-1.5 font-medium text-amber-900">
+                          <input
+                            type="checkbox"
+                            checked={redeemReward}
+                            onChange={(e) => setRedeemReward(e.target.checked)}
+                            className="h-4 w-4 accent-green-700"
+                          />
+                          Use my free {loyalty.reward_dish_name}
+                        </label>
+                      ) : loyalty.reward_dish_name ? (
+                        <span className="text-xs text-amber-800">
+                          {Math.max(0, loyalty.reward_every - loyalty.stamps)} more
+                          served order{loyalty.reward_every - loyalty.stamps === 1 ? "" : "s"}{" "}
+                          until a free {loyalty.reward_dish_name}.
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={checkStamps}
+                      disabled={loyaltyBusy}
+                      className="text-sm font-semibold text-amber-800 hover:underline disabled:opacity-50"
+                    >
+                      {loyaltyBusy ? "Checking…" : "Check my loyalty stamps →"}
+                    </button>
+                  )}
+                </div>
+              ) : null}
             </div>
 
             <ul className="mt-5 divide-y divide-stone-200 border-y border-stone-200">
@@ -1002,13 +1342,78 @@ export default function PublicMenuPage() {
               })}
             </ul>
 
-            <div className="mt-4 flex items-baseline justify-between">
-              <span className="text-sm font-semibold">Total</span>
-              <span className="text-xl font-bold">{formatPaise(cartTotal)}</span>
+            <div className="mt-4 space-y-1.5">
+              <div className="flex items-baseline justify-between text-sm">
+                <span className="text-stone-600">Subtotal</span>
+                <span className="font-semibold">{formatPaise(cartTotal)}</span>
+              </div>
+              {couponApplied ? (
+                <div className="flex items-baseline justify-between text-sm">
+                  <span className="font-medium text-green-700">
+                    Coupon {couponApplied.code}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCouponApplied(null);
+                        setCouponCode("");
+                        setCouponMsg("");
+                      }}
+                      className="ml-2 text-xs font-semibold text-stone-500 hover:text-stone-800"
+                    >
+                      Remove
+                    </button>
+                  </span>
+                  <span className="font-semibold text-green-700">
+                    −{formatPaise(couponApplied.discount_paise)}
+                  </span>
+                </div>
+              ) : null}
+              <div className="flex items-baseline justify-between">
+                <span className="text-sm font-semibold">Total</span>
+                <span className="text-xl font-bold">
+                  {formatPaise(cartTotal - (couponApplied?.discount_paise ?? 0))}
+                </span>
+              </div>
+              {redeemReward && loyalty?.reward_dish_name ? (
+                <p className="text-xs text-amber-800">
+                  + a free {loyalty.reward_dish_name} with your stamps — added
+                  when you place the order.
+                </p>
+              ) : null}
             </div>
-            <p className="mt-1 text-xs text-stone-500">
-              Pay by UPI after placing the order, or pay at the counter.
-            </p>
+            <div className="mt-3">
+              <div className="flex gap-2">
+                <input
+                  value={couponCode}
+                  onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+                  placeholder="Coupon code, e.g. WELCOME10"
+                  aria-label="Coupon code"
+                  disabled={!!couponApplied}
+                  className="min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm tracking-wide outline-none focus:border-green-700 focus:ring-2 focus:ring-green-700/20 disabled:bg-stone-50"
+                />
+                <button
+                  type="button"
+                  onClick={applyCoupon}
+                  disabled={couponBusy || !!couponApplied || !couponCode.trim()}
+                  className="shrink-0 rounded-lg border border-green-700 px-4 py-2 text-sm font-semibold text-green-800 hover:bg-green-50 disabled:opacity-50"
+                >
+                  {couponBusy ? "Checking…" : "Apply"}
+                </button>
+              </div>
+              {couponMsg ? (
+                <p
+                  className={`mt-1 text-xs ${
+                    couponApplied ? "text-green-700" : "text-red-600"
+                  }`}
+                >
+                  {couponMsg}
+                </p>
+              ) : (
+                <p className="mt-1 text-xs text-stone-500">
+                  Pay by UPI after placing the order, or pay at the counter.
+                </p>
+              )}
+            </div>
             <ErrorBox message={orderError} />
             <button
               type="button"
@@ -1016,7 +1421,9 @@ export default function PublicMenuPage() {
               disabled={placing}
               className="mt-4 w-full rounded-lg bg-green-700 px-4 py-3 text-sm font-bold text-white hover:bg-green-800 disabled:opacity-50"
             >
-              {placing ? "Placing your order…" : `Place order · ${formatPaise(cartTotal)}`}
+              {placing
+                ? "Placing your order…"
+                : `Place order · ${formatPaise(cartTotal - (couponApplied?.discount_paise ?? 0))}`}
             </button>
           </div>
         </div>

@@ -6,7 +6,7 @@ import {
   setStaffSession,
   staffApi,
 } from "../lib/api";
-import { formatPaise } from "../lib/format";
+import { formatPaise, formatPickupTime } from "../lib/format";
 import { ErrorBox, Field, inputClass, PrimaryButton, Spinner } from "../components/ui";
 
 const STATUS_LABELS = {
@@ -233,7 +233,10 @@ export default function KitchenBoardPage() {
               >
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <span className="text-3xl font-black">
-                    #{order.number} · Table {order.table_no}
+                    #{order.number} ·{" "}
+                    {order.order_type === "takeaway"
+                      ? "Takeaway"
+                      : `Table ${order.table_no}`}
                   </span>
                   <span
                     className={`rounded-full px-2.5 py-1 text-xs font-bold ${STATUS_STYLES[order.status]}`}
@@ -247,6 +250,11 @@ export default function KitchenBoardPage() {
                     minute: "2-digit",
                   })}
                   {order.customer_name ? ` · ${order.customer_name}` : ""}
+                  {order.order_type === "takeaway" && order.pickup_time ? (
+                    <span className="ml-2 rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-bold text-orange-800">
+                      Ready by {formatPickupTime(order.pickup_time)}
+                    </span>
+                  ) : null}
                   {isNew(order) ? (
                     <span className="ml-2 rounded-full bg-green-600 px-2 py-0.5 text-[11px] font-bold text-white">
                       NEW

@@ -169,6 +169,79 @@ create index if not exists idx_translations_item
 create index if not exists idx_translations_category
   on public.menu_translations (category_id);
 
+-- ------------------------------------------------- Phase 4: run the floor
+-- Stock on hand per dish (null = unlimited, as before). At 0 the dish is
+-- sold out. The backend decrements it inside the order transaction.
+alter table public.items
+  add column if not exists stock_qty integer
+  check (stock_qty is null or stock_qty >= 0);
+
+-- Dine-in / takeaway on orders, the coupon used and the discount given,
+-- and the customer's feedback after the order is served.
+alter table public.orders
+  add column if not exists order_type text not null default 'dine_in'
+  check (order_type in ('dine_in', 'takeaway'));
+alter table public.orders
+  add column if not exists pickup_time text not null default '';
+alter table public.orders
+  add column if not exists coupon_code text not null default '';
+alter table public.orders
+  add column if not exists discount_paise integer not null default 0
+  check (discount_paise >= 0);
+alter table public.orders
+  add column if not exists feedback text not null default '';
+
+-- The loyalty reward dish for an outlet + how many served orders earn it.
+alter table public.restaurants
+  add column if not exists reward_item_id uuid
+  references public.items (id) on delete set null;
+alter table public.restaurants
+  add column if not exists reward_every integer not null default 5
+  check (reward_every >= 1 and reward_every <= 20);
+
+-- Dish ratings: one per (order, dish); re-rating updates the same row.
+create table if not exists public.ratings (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.orders (id) on delete cascade,
+  item_id uuid not null references public.items (id) on delete cascade,
+  stars integer not null check (stars >= 1 and stars <= 5),
+  created_at timestamptz not null default now(),
+  unique (order_id, item_id)
+);
+create index if not exists idx_ratings_item
+  on public.ratings (item_id);
+
+-- Discount codes for one outlet. discount_type percent (value 1–100) or
+-- flat (value in paise). expires_at is a YYYY-MM-DD date; '' = never.
+create table if not exists public.coupons (
+  id uuid primary key default gen_random_uuid(),
+  restaurant_id uuid not null references public.restaurants (id) on delete cascade,
+  code text not null,
+  discount_type text not null default 'percent'
+    check (discount_type in ('percent', 'flat')),
+  value integer not null default 10 check (value >= 1),
+  min_order_paise integer not null default 0 check (min_order_paise >= 0),
+  expires_at text not null default '',
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  unique (restaurant_id, code)
+);
+create index if not exists idx_coupons_restaurant
+  on public.coupons (restaurant_id);
+
+-- Loyalty stamps, one row per customer phone number per outlet.
+create table if not exists public.loyalty (
+  id uuid primary key default gen_random_uuid(),
+  restaurant_id uuid not null references public.restaurants (id) on delete cascade,
+  phone text not null,
+  stamps integer not null default 0 check (stamps >= 0),
+  rewards_earned integer not null default 0 check (rewards_earned >= 0),
+  created_at timestamptz not null default now(),
+  unique (restaurant_id, phone)
+);
+create index if not exists idx_loyalty_restaurant
+  on public.loyalty (restaurant_id, stamps desc);
+
 -- ---------------------------------------------------------------------- RLS
 
 alter table public.restaurants enable row level security;
@@ -181,6 +254,9 @@ alter table public.combos enable row level security;
 alter table public.specials enable row level security;
 alter table public.staff enable row level security;
 alter table public.menu_translations enable row level security;
+alter table public.ratings enable row level security;
+alter table public.coupons enable row level security;
+alter table public.loyalty enable row level security;
 
 -- restaurants: the owner has full access to their own row; anyone (even
 -- logged-out visitors) may read restaurants so the public menu works.
@@ -336,6 +412,43 @@ create policy "owner full access" on public.menu_translations
 drop policy if exists "public read" on public.menu_translations;
 create policy "public read" on public.menu_translations
   for select to anon, authenticated using (true);
+
+-- ratings: owner access; public read (averages are shown on the menu).
+drop policy if exists "owner full access" on public.ratings;
+create policy "owner full access" on public.ratings
+  for all to authenticated using (
+    exists (
+      select 1
+      from public.orders o
+      join public.restaurants r on r.id = o.restaurant_id
+      where o.id = ratings.order_id and r.owner_id = auth.uid()
+    )
+  );
+
+drop policy if exists "public read" on public.ratings;
+create policy "public read" on public.ratings
+  for select to anon, authenticated using (true);
+
+-- coupons: owner-only (codes are a discount — they are not listed
+-- publicly; customers type them in at checkout).
+drop policy if exists "owner full access" on public.coupons;
+create policy "owner full access" on public.coupons
+  for all to authenticated using (
+    exists (
+      select 1 from public.restaurants r
+      where r.id = coupons.restaurant_id and r.owner_id = auth.uid()
+    )
+  );
+
+-- loyalty: owner-only (phone numbers + stamp counts are private).
+drop policy if exists "owner full access" on public.loyalty;
+create policy "owner full access" on public.loyalty
+  for all to authenticated using (
+    exists (
+      select 1 from public.restaurants r
+      where r.id = loyalty.restaurant_id and r.owner_id = auth.uid()
+    )
+  );
 
 -- ------------------------------------------------------- photo storage
 -- Food photos live in the public bucket "menu-photos". The frontend uploads

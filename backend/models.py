@@ -54,7 +54,20 @@ class Restaurant(Base):
     # WhatsApp number (digits, e.g. 919876543210) the owner wants new-order
     # alerts sent to via a free wa.me link. Empty means no alerts.
     whatsapp_number = Column(String, default="")
+    # Phase 4: the loyalty reward — the dish a customer gets free every
+    # ``reward_every`` served orders (see Loyalty). Null = no reward set.
+    reward_item_id = Column(
+        Uuid, ForeignKey("items.id", ondelete="SET NULL"), nullable=True
+    )
+    reward_every = Column(Integer, nullable=False, default=5)
     created_at = Column(UTCDateTime(), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "reward_every >= 1 AND reward_every <= 20",
+            name="ck_restaurants_reward_every",
+        ),
+    )
 
     categories = relationship(
         "Category", back_populates="restaurant", cascade="all, delete-orphan"
@@ -102,6 +115,10 @@ class Item(Base):
     spice = Column(Integer, nullable=False, default=0)
     bestseller = Column(Boolean, nullable=False, default=False)
     in_stock = Column(Boolean, nullable=False, default=True)
+    # Phase 4: stock on hand. None means unlimited (the Phase 1–3
+    # behaviour). At 0 the dish shows sold out on the public menu and
+    # cannot be ordered. The dashboard warns when stock runs low.
+    stock_qty = Column(Integer, nullable=True, default=None)
     sort_order = Column(Integer, nullable=False, default=0)
     created_at = Column(UTCDateTime(), server_default=func.now())
 
@@ -111,6 +128,9 @@ class Item(Base):
         CheckConstraint("veg IN ('veg', 'non-veg', 'egg')", name="ck_items_veg"),
         CheckConstraint("spice >= 0 AND spice <= 3", name="ck_items_spice"),
         CheckConstraint("price_paise >= 0", name="ck_items_price"),
+        CheckConstraint(
+            "stock_qty IS NULL OR stock_qty >= 0", name="ck_items_stock_qty"
+        ),
     )
 
 
@@ -159,6 +179,16 @@ class Order(Base):
     payment_status = Column(String, nullable=False, default="unpaid")
     total_paise = Column(Integer, nullable=False, default=0)
     upi_ref = Column(String, default="")
+    # Phase 4: dine-in (table) or takeaway (pickup time). ``pickup_time``
+    # is the ISO datetime the takeaway order should be ready by.
+    order_type = Column(String, nullable=False, default="dine_in")
+    pickup_time = Column(String, nullable=False, default="")
+    # Phase 4: coupon applied at checkout — the code and the discount
+    # actually given (computed server-side, never trusted from the client).
+    coupon_code = Column(String, nullable=False, default="")
+    discount_paise = Column(Integer, nullable=False, default=0)
+    # Phase 4: short comment left by the customer after the order is served.
+    feedback = Column(Text, nullable=False, default="")
     created_at = Column(UTCDateTime(), server_default=func.now())
 
     restaurant = relationship("Restaurant", back_populates="orders")
@@ -176,6 +206,10 @@ class Order(Base):
             name="ck_orders_payment_status",
         ),
         CheckConstraint("total_paise >= 0", name="ck_orders_total"),
+        CheckConstraint(
+            "order_type IN ('dine_in', 'takeaway')", name="ck_orders_type"
+        ),
+        CheckConstraint("discount_paise >= 0", name="ck_orders_discount"),
         UniqueConstraint(
             "restaurant_id", "number", name="uq_orders_restaurant_number"
         ),
@@ -314,5 +348,93 @@ class MenuTranslation(Base):
             "(item_id IS NOT NULL AND category_id IS NULL)"
             " OR (item_id IS NULL AND category_id IS NOT NULL)",
             name="ck_translation_one_target",
+        ),
+    )
+
+
+# ------------------------------------------------------------------ Phase 4
+
+class Rating(Base):
+    """A customer's 1–5 star rating for one dish on one served order.
+    One rating per (order, dish) — re-rating updates the same row. The
+    public menu shows the per-dish average; the dashboard shows the same
+    numbers per dish."""
+
+    __tablename__ = "ratings"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    order_id = Column(
+        Uuid, ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    item_id = Column(
+        Uuid, ForeignKey("items.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    stars = Column(Integer, nullable=False)
+    created_at = Column(UTCDateTime(), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("stars >= 1 AND stars <= 5", name="ck_ratings_stars"),
+        UniqueConstraint("order_id", "item_id", name="uq_ratings_order_item"),
+    )
+
+
+class Coupon(Base):
+    """A discount code for one outlet. ``discount_type`` is ``percent``
+    (value 1–100) or ``flat`` (value in paise). ``min_order_paise`` is the
+    smallest subtotal the code applies to; ``expires_at`` is a YYYY-MM-DD
+    date (empty = never expires). Validation is server-side at order time.
+    """
+
+    __tablename__ = "coupons"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    restaurant_id = Column(
+        Uuid, ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    code = Column(String, nullable=False)
+    discount_type = Column(String, nullable=False, default="percent")
+    value = Column(Integer, nullable=False, default=0)
+    min_order_paise = Column(Integer, nullable=False, default=0)
+    expires_at = Column(String, nullable=False, default="")
+    active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(UTCDateTime(), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "discount_type IN ('percent', 'flat')", name="ck_coupons_type"
+        ),
+        CheckConstraint("value >= 1", name="ck_coupons_value"),
+        CheckConstraint(
+            "min_order_paise >= 0", name="ck_coupons_min_order"
+        ),
+        UniqueConstraint("restaurant_id", "code", name="uq_coupons_restaurant_code"),
+    )
+
+
+class Loyalty(Base):
+    """One row per customer phone number per outlet. A stamp is earned for
+    every order the owner marks served. At ``reward_every`` stamps the
+    customer can redeem a free reward dish at checkout (the dish is picked
+    by the owner on the restaurant row); redeeming spends ``reward_every``
+    stamps and bumps ``rewards_earned``."""
+
+    __tablename__ = "loyalty"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    restaurant_id = Column(
+        Uuid, ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    phone = Column(String, nullable=False)
+    stamps = Column(Integer, nullable=False, default=0)
+    rewards_earned = Column(Integer, nullable=False, default=0)
+    created_at = Column(UTCDateTime(), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("stamps >= 0", name="ck_loyalty_stamps"),
+        CheckConstraint(
+            "rewards_earned >= 0", name="ck_loyalty_rewards"
+        ),
+        UniqueConstraint(
+            "restaurant_id", "phone", name="uq_loyalty_restaurant_phone"
         ),
     )

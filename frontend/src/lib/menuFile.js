@@ -256,3 +256,31 @@ export async function downloadTemplateXlsx(filename) {
   ];
   await saveWorkbook(rowsToSheet(XLSX, rows), filename);
 }
+
+/** Download the daily closing report as .xlsx (summary + best sellers). */
+export async function downloadReportXlsx(filename, report) {
+  const XLSX = await loadXlsx();
+  const wb = XLSX.utils.book_new();
+  const summary = [
+    ["MenuQR closing report", report.date],
+    [],
+    ["Orders", report.orders_count],
+    ["Revenue", report.revenue_paise / 100],
+    ["Paid by UPI", report.upi_paise / 100],
+    ["Paid at the counter", report.counter_paise / 100],
+    [],
+    ["Best sellers"],
+    ["Dish", "Qty sold", "Revenue (₹)"],
+    ...(report.best_sellers ?? []).map((b) => [
+      b.name,
+      b.qty,
+      b.revenue_paise / 100,
+    ]),
+  ];
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.aoa_to_sheet(summary),
+    "Closing report",
+  );
+  XLSX.writeFile(wb, filename);
+}

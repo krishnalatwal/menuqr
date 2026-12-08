@@ -17,7 +17,7 @@ import schemas
 from auth import get_current_user_id, parse_owner_id
 from database import get_db
 from models import slugify
-from routes_public import _order_out
+from routes_public import _normalise_phone, _order_out, _rating_averages
 from staff_auth import hash_pin
 
 router = APIRouter()
@@ -368,6 +368,7 @@ def create_item(
         spice=body.spice,
         bestseller=body.bestseller,
         in_stock=body.in_stock,
+        stock_qty=body.stock_qty,
         sort_order=(top or 0) + 1,
     )
     db.add(item)
@@ -392,7 +393,7 @@ def update_item(
         item.category_id = body.category_id
     for field in (
         "name", "description", "price_paise", "photo_url", "veg", "spice",
-        "bestseller", "in_stock", "sort_order",
+        "bestseller", "in_stock", "sort_order", "stock_qty",
     ):
         value = getattr(body, field)
         if value is not None:
@@ -667,6 +668,7 @@ def update_order(
     order = _my_order(
         db, parse_owner_id(user_id), order_id, _parse_restaurant_id(restaurant_id)
     )
+    prev_status = order.status
     if body.status is not None:
         if order.status == "cancelled" and body.status != "cancelled":
             raise HTTPException(
@@ -675,9 +677,38 @@ def update_order(
         order.status = body.status
     if body.payment_status is not None:
         order.payment_status = body.payment_status
+    # Phase 4: serving an order earns the customer one loyalty stamp
+    # (only the first time it becomes served).
+    if body.status == "served" and prev_status != "served":
+        _award_stamp(db, order)
     db.commit()
     db.refresh(order)
     return _order_out(db, order)
+
+
+def _award_stamp(db: Session, order: models.Order) -> None:
+    """One loyalty stamp for the phone on a served order. No phone, no
+    stamp — the stamp is the only thing that identifies the customer."""
+    phone = _normalise_phone(order.customer_phone)
+    if not phone:
+        return
+    row = (
+        db.query(models.Loyalty)
+        .filter(
+            models.Loyalty.restaurant_id == order.restaurant_id,
+            models.Loyalty.phone == phone,
+        )
+        .first()
+    )
+    if row is None:
+        row = models.Loyalty(
+            restaurant_id=order.restaurant_id,
+            phone=phone,
+            stamps=0,
+            rewards_earned=0,
+        )
+        db.add(row)
+    row.stamps += 1
 
 
 # ------------------------------------------------------------------- combos
@@ -1128,3 +1159,331 @@ def delete_category_translation(
     ).delete()
     db.commit()
     return None
+
+
+# ------------------------------------------------------------------ Phase 4
+
+@router.patch(
+    "/restaurants/me/items/{item_id}/stock", response_model=schemas.ItemOut
+)
+def set_stock(
+    item_id: uuid.UUID,
+    body: schemas.StockIn,
+    restaurant_id: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Set stock on hand for a dish. Send ``stock_qty: null`` to go back
+    to unlimited. At 0 the dish shows sold out on the public menu."""
+    item = _my_item(
+        db,
+        parse_owner_id(user_id),
+        item_id,
+        _parse_restaurant_id(restaurant_id),
+    )
+    item.stock_qty = body.stock_qty
+    db.commit()
+    db.refresh(item)
+    return item
+
+
+@router.get("/restaurants/me/report", response_model=schemas.ReportOut)
+def get_report(
+    date: str | None = None,
+    restaurant_id: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """The daily closing report for one day (default today, UTC): order
+    count, revenue, the UPI-vs-counter split and best sellers. Cancelled
+    orders never count. The numbers match the Orders tab by construction
+    — both read the same orders table."""
+    from datetime import timedelta
+
+    restaurant = _my_restaurant(db, parse_owner_id(user_id), restaurant_id)
+    day = date or datetime.now(timezone.utc).date().isoformat()
+    try:
+        start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail="Date must be YYYY-MM-DD."
+        )
+    end = start + timedelta(days=1)
+    orders = (
+        db.query(models.Order)
+        .filter(
+            models.Order.restaurant_id == restaurant.id,
+            models.Order.status != "cancelled",
+            models.Order.created_at >= start,
+            models.Order.created_at < end,
+        )
+        .all()
+    )
+    order_ids = [o.id for o in orders]
+    best_rows = []
+    if order_ids:
+        best_rows = (
+            db.query(
+                models.OrderItem.name,
+                func.sum(models.OrderItem.quantity).label("qty"),
+                func.sum(
+                    models.OrderItem.price_paise * models.OrderItem.quantity
+                ).label("revenue"),
+            )
+            .filter(models.OrderItem.order_id.in_(order_ids))
+            .group_by(models.OrderItem.name)
+            .order_by(desc("qty"))
+            .limit(5)
+            .all()
+        )
+    revenue = sum(o.total_paise for o in orders)
+    upi = sum(
+        o.total_paise
+        for o in orders
+        if o.payment_status in ("verified", "pending_verification")
+    )
+    return schemas.ReportOut(
+        date=day,
+        orders_count=len(orders),
+        revenue_paise=revenue,
+        upi_paise=upi,
+        counter_paise=revenue - upi,
+        best_sellers=[
+            schemas.ReportBestSeller(
+                name=row.name, qty=int(row.qty), revenue_paise=int(row.revenue)
+            )
+            for row in best_rows
+        ],
+    )
+
+
+# ------------------------------------------------------------------- coupons
+
+def _my_coupon(
+    db: Session,
+    owner_id: uuid.UUID,
+    coupon_id: uuid.UUID,
+    restaurant_id: uuid.UUID | None = None,
+) -> models.Coupon:
+    q = (
+        db.query(models.Coupon)
+        .join(models.Restaurant)
+        .filter(
+            models.Coupon.id == coupon_id,
+            models.Restaurant.owner_id == owner_id,
+        )
+    )
+    if restaurant_id is not None:
+        q = q.filter(models.Coupon.restaurant_id == restaurant_id)
+    coupon = q.first()
+    if coupon is None:
+        raise HTTPException(status_code=404, detail="Coupon not found")
+    return coupon
+
+
+@router.get("/restaurants/me/coupons", response_model=list[schemas.CouponOut])
+def list_coupons(
+    restaurant_id: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    restaurant = _my_restaurant(db, parse_owner_id(user_id), restaurant_id)
+    return (
+        db.query(models.Coupon)
+        .filter(models.Coupon.restaurant_id == restaurant.id)
+        .order_by(models.Coupon.created_at)
+        .all()
+    )
+
+
+@router.post(
+    "/restaurants/me/coupons", response_model=schemas.CouponOut, status_code=201
+)
+def create_coupon(
+    body: schemas.CouponCreate,
+    restaurant_id: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Create a discount code. Codes are upper-cased and unique per
+    outlet; a percent value is 1–100, a flat value is in paise."""
+    restaurant = _my_restaurant(db, parse_owner_id(user_id), restaurant_id)
+    code = body.code.strip().upper()
+    existing = (
+        db.query(models.Coupon)
+        .filter(
+            models.Coupon.restaurant_id == restaurant.id,
+            models.Coupon.code == code,
+        )
+        .first()
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=400, detail="A coupon with this code already exists"
+        )
+    if body.discount_type == "percent" and body.value > 100:
+        raise HTTPException(
+            status_code=400, detail="A percent coupon can't be over 100%."
+        )
+    coupon = models.Coupon(
+        restaurant_id=restaurant.id,
+        code=code,
+        discount_type=body.discount_type,
+        value=body.value,
+        min_order_paise=body.min_order_paise,
+        expires_at=body.expires_at.strip(),
+        active=body.active,
+    )
+    db.add(coupon)
+    db.commit()
+    db.refresh(coupon)
+    return coupon
+
+
+@router.patch(
+    "/restaurants/me/coupons/{coupon_id}", response_model=schemas.CouponOut
+)
+def update_coupon(
+    coupon_id: uuid.UUID,
+    body: schemas.CouponUpdate,
+    restaurant_id: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    coupon = _my_coupon(
+        db,
+        parse_owner_id(user_id),
+        coupon_id,
+        _parse_restaurant_id(restaurant_id),
+    )
+    if body.discount_type is not None:
+        coupon.discount_type = body.discount_type
+    if body.value is not None:
+        coupon.value = body.value
+    if body.min_order_paise is not None:
+        coupon.min_order_paise = body.min_order_paise
+    if body.expires_at is not None:
+        coupon.expires_at = body.expires_at.strip()
+    if body.active is not None:
+        coupon.active = body.active
+    if coupon.discount_type == "percent" and coupon.value > 100:
+        raise HTTPException(
+            status_code=400, detail="A percent coupon can't be over 100%."
+        )
+    db.commit()
+    db.refresh(coupon)
+    return coupon
+
+
+@router.delete("/restaurants/me/coupons/{coupon_id}", status_code=204)
+def delete_coupon(
+    coupon_id: uuid.UUID,
+    restaurant_id: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    coupon = _my_coupon(
+        db,
+        parse_owner_id(user_id),
+        coupon_id,
+        _parse_restaurant_id(restaurant_id),
+    )
+    db.delete(coupon)
+    db.commit()
+    return None
+
+
+# ------------------------------------------------- loyalty reward + stamps
+
+def _reward_dish_name(db: Session, restaurant: models.Restaurant) -> str | None:
+    if restaurant.reward_item_id is None:
+        return None
+    item = (
+        db.query(models.Item)
+        .filter(models.Item.id == restaurant.reward_item_id)
+        .first()
+    )
+    return item.name if item else None
+
+
+@router.get("/restaurants/me/reward", response_model=schemas.RewardConfigOut)
+def get_reward(
+    restaurant_id: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    restaurant = _my_restaurant(db, parse_owner_id(user_id), restaurant_id)
+    return schemas.RewardConfigOut(
+        reward_item_id=restaurant.reward_item_id,
+        reward_every=restaurant.reward_every,
+        reward_dish_name=_reward_dish_name(db, restaurant),
+    )
+
+
+@router.patch("/restaurants/me/reward", response_model=schemas.RewardConfigOut)
+def set_reward(
+    body: schemas.RewardConfigIn,
+    restaurant_id: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Pick the free loyalty dish (or clear it) and how many served
+    orders earn it. The dish must be on this outlet's menu."""
+    owner_id = parse_owner_id(user_id)
+    rid = _parse_restaurant_id(restaurant_id)
+    restaurant = _my_restaurant(db, owner_id, restaurant_id)
+    if body.reward_item_id is not None:
+        item = _my_item(db, owner_id, body.reward_item_id, rid)
+        restaurant.reward_item_id = item.id
+    else:
+        restaurant.reward_item_id = None
+    restaurant.reward_every = body.reward_every
+    db.commit()
+    db.refresh(restaurant)
+    return schemas.RewardConfigOut(
+        reward_item_id=restaurant.reward_item_id,
+        reward_every=restaurant.reward_every,
+        reward_dish_name=_reward_dish_name(db, restaurant),
+    )
+
+
+@router.get("/restaurants/me/loyalty", response_model=list[schemas.LoyaltyOut])
+def list_loyalty(
+    restaurant_id: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Every customer phone with stamps, most stamps first."""
+    restaurant = _my_restaurant(db, parse_owner_id(user_id), restaurant_id)
+    reward_name = _reward_dish_name(db, restaurant)
+    rows = (
+        db.query(models.Loyalty)
+        .filter(models.Loyalty.restaurant_id == restaurant.id)
+        .order_by(desc(models.Loyalty.stamps))
+        .limit(100)
+        .all()
+    )
+    return [
+        schemas.LoyaltyOut(
+            phone=row.phone,
+            stamps=row.stamps,
+            rewards_earned=row.rewards_earned,
+            reward_available=bool(
+                reward_name and row.stamps >= restaurant.reward_every
+            ),
+            reward_dish_name=reward_name,
+            reward_every=restaurant.reward_every,
+        )
+        for row in rows
+    ]
+
+
+@router.get("/restaurants/me/ratings", response_model=list[schemas.RatingAvg])
+def list_ratings(
+    restaurant_id: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Per-dish rating averages for this outlet."""
+    restaurant = _my_restaurant(db, parse_owner_id(user_id), restaurant_id)
+    return _rating_averages(db, restaurant.id)

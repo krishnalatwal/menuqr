@@ -85,6 +85,8 @@ class ItemBase(BaseModel):
     spice: int = Field(default=0, ge=0, le=3)
     bestseller: bool = False
     in_stock: bool = True
+    # Phase 4: stock on hand. None = unlimited (the Phase 1–3 behaviour).
+    stock_qty: Optional[int] = Field(default=None, ge=0)
 
 
 class ItemCreate(ItemBase):
@@ -102,6 +104,9 @@ class ItemUpdate(BaseModel):
     bestseller: Optional[bool] = None
     in_stock: Optional[bool] = None
     sort_order: Optional[int] = None
+    # Phase 4: only sets stock when a number is given; clearing to
+    # unlimited goes through the dedicated PATCH /stock endpoint.
+    stock_qty: Optional[int] = Field(default=None, ge=0)
 
 
 class ItemOut(ItemBase):
@@ -167,10 +172,18 @@ class OrderItemIn(BaseModel):
 
 
 class OrderCreate(BaseModel):
-    table_no: int = Field(ge=1, le=999)
+    # Dine-in needs a table number; takeaway needs a pickup slot instead.
+    table_no: Optional[int] = Field(default=None, ge=1, le=999)
+    order_type: Literal["dine_in", "takeaway"] = "dine_in"
+    # Takeaway pickup slot, in minutes from ordering (15 / 30 / 45).
+    pickup_minutes: Optional[int] = Field(default=None, ge=5, le=180)
     customer_name: str = Field(default="", max_length=80)
     customer_phone: str = Field(default="", max_length=20)
     upi_ref: str = Field(default="", max_length=40)
+    # Phase 4: coupon code (validated server-side) and loyalty reward
+    # redemption (needs a phone number + enough stamps).
+    coupon_code: str = Field(default="", max_length=30)
+    redeem_reward: bool = False
     items: List[OrderItemIn] = Field(min_length=1, max_length=20)
 
 
@@ -208,6 +221,17 @@ class OrderOut(BaseModel):
     items: List[OrderItemOut] = []
     # UPI deep link for this order's total (only when the owner set a UPI ID).
     upi_pay_link: Optional[str] = None
+    # Phase 4: dine-in / takeaway, pickup time, coupon, feedback, loyalty.
+    order_type: str = "dine_in"
+    pickup_time: str = ""
+    coupon_code: str = ""
+    discount_paise: int = 0
+    feedback: str = ""
+    # Loyalty state for this order's phone (None when no phone was given).
+    loyalty_stamps: Optional[int] = None
+    reward_available: bool = False
+    reward_dish_name: Optional[str] = None
+    reward_every: int = 5
 
 
 class OrderStatusUpdate(BaseModel):
@@ -225,6 +249,8 @@ class PublicMenuOut(BaseModel):
     combos: List[ComboOut] = []
     specials: List[SpecialOut] = []
     translations: List["TranslationOut"] = []
+    # Phase 4: per-dish rating averages (only dishes with ratings).
+    ratings: List["RatingAvg"] = []
 
 
 class ViewLogIn(BaseModel):
@@ -325,3 +351,114 @@ class TranslationOut(BaseModel):
     lang: str
     name: str
     description: str = ""
+
+
+# ------------------------------------------------------------------ Phase 4
+
+class StockIn(BaseModel):
+    # Set stock on hand; null clears it back to unlimited.
+    stock_qty: Optional[int] = Field(default=None, ge=0)
+
+
+class CouponBase(BaseModel):
+    code: str = Field(min_length=1, max_length=30)
+    discount_type: Literal["percent", "flat"] = "percent"
+    # Percent: 1–100. Flat: paise.
+    value: int = Field(default=10, ge=1)
+    min_order_paise: int = Field(default=0, ge=0)
+    # YYYY-MM-DD; empty = never expires.
+    expires_at: str = Field(default="", max_length=10)
+    active: bool = True
+
+
+class CouponCreate(CouponBase):
+    pass
+
+
+class CouponUpdate(BaseModel):
+    discount_type: Optional[Literal["percent", "flat"]] = None
+    value: Optional[int] = Field(default=None, ge=1)
+    min_order_paise: Optional[int] = Field(default=None, ge=0)
+    expires_at: Optional[str] = Field(default=None, max_length=10)
+    active: Optional[bool] = None
+
+
+class CouponOut(CouponBase):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    restaurant_id: uuid.UUID
+    created_at: Optional[datetime] = None
+
+
+class CouponValidateIn(BaseModel):
+    code: str = Field(min_length=1, max_length=30)
+    subtotal_paise: int = Field(ge=0)
+
+
+class CouponValidateOut(BaseModel):
+    valid: bool
+    code: str = ""
+    discount_paise: int = 0
+    message: str = ""
+
+
+class LoyaltyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    phone: str
+    stamps: int = 0
+    rewards_earned: int = 0
+    # Computed for the customer-facing views.
+    reward_available: bool = False
+    reward_dish_name: Optional[str] = None
+    reward_every: int = 5
+
+
+class RatingLine(BaseModel):
+    item_id: uuid.UUID
+    stars: int = Field(ge=1, le=5)
+
+
+class RateIn(BaseModel):
+    ratings: List[RatingLine] = Field(min_length=1, max_length=20)
+
+
+class RatingAvg(BaseModel):
+    item_id: uuid.UUID
+    name: str
+    avg_stars: float
+    count: int
+
+
+class FeedbackIn(BaseModel):
+    comment: str = Field(default="", max_length=500)
+
+
+class RewardConfigIn(BaseModel):
+    # The free dish (null clears it) and how many served orders earn it.
+    reward_item_id: Optional[uuid.UUID] = None
+    reward_every: int = Field(default=5, ge=1, le=20)
+
+
+class RewardConfigOut(BaseModel):
+    reward_item_id: Optional[uuid.UUID] = None
+    reward_every: int = 5
+    reward_dish_name: Optional[str] = None
+
+
+class ReportBestSeller(BaseModel):
+    name: str
+    qty: int
+    revenue_paise: int
+
+
+class ReportOut(BaseModel):
+    date: str
+    orders_count: int = 0
+    revenue_paise: int = 0
+    # Payment split: UPI = verified or pending verification; the rest is
+    # counter (unpaid). Cancelled orders never count.
+    upi_paise: int = 0
+    counter_paise: int = 0
+    best_sellers: List[ReportBestSeller] = []

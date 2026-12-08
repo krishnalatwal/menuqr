@@ -975,6 +975,551 @@ def main():
                 assert today_rev2["revenue_paise"] == 10000
                 assert today_rev2["orders"] == 1
 
+            def t_phase4_stock():
+                # Stock on hand for Filter Coffee (item3, ₹40).
+                r = client.patch(
+                    f"/api/restaurants/me/items/{state['item3']}/stock",
+                    json={"stock_qty": 2},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["stock_qty"] == 2
+                # Two plates sell fine...
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 5,
+                        "items": [{"item_id": state["item3"], "quantity": 2}],
+                    },
+                )
+                assert r.status_code == 201, r.text
+                assert r.json()["total_paise"] == 8000
+                # ...the third does not: stock is now 0.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 5,
+                        "items": [{"item_id": state["item3"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 400, r.status_code
+                assert "sold out" in r.json()["detail"].lower(), r.json()
+                # The public menu shows stock_qty 0 for it.
+                r = client.get(f"/api/r/{state['slug']}")
+                coffee = next(
+                    i
+                    for c in r.json()["categories"]
+                    for i in c["items"]
+                    if i["id"] == state["item3"]
+                )
+                assert coffee["stock_qty"] == 0, coffee
+                # Restock to 5, sell 4, then only 1 is left.
+                r = client.patch(
+                    f"/api/restaurants/me/items/{state['item3']}/stock",
+                    json={"stock_qty": 5},
+                )
+                assert r.status_code == 200, r.text
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 5,
+                        "items": [{"item_id": state["item3"], "quantity": 4}],
+                    },
+                )
+                assert r.status_code == 201, r.text
+                assert r.json()["total_paise"] == 16000
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 5,
+                        "items": [{"item_id": state["item3"], "quantity": 2}],
+                    },
+                )
+                assert r.status_code == 400, r.status_code
+                assert "Only 1 left" in r.json()["detail"], r.json()
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 5,
+                        "items": [{"item_id": state["item3"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 201, r.text
+                # Back to unlimited: a null clears the stock.
+                r = client.patch(
+                    f"/api/restaurants/me/items/{state['item3']}/stock",
+                    json={"stock_qty": None},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["stock_qty"] is None
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 5,
+                        "items": [{"item_id": state["item3"], "quantity": 3}],
+                    },
+                )
+                assert r.status_code == 201, r.text
+                state["order_stock"] = r.json()["id"]
+
+            def t_phase4_create_item_stock():
+                # Creating a dish with stock_qty persists it (regression:
+                # create_item used to drop the field, so new dishes always
+                # looked unlimited). The new dish is deleted again so the
+                # menu stays as the later checks expect it.
+                r = client.post(
+                    "/api/restaurants/me/items",
+                    json={
+                        "category_id": state["cat1"],
+                        "name": "Stock Test Dosa",
+                        "price_paise": 9900,
+                        "stock_qty": 7,
+                    },
+                )
+                assert r.status_code == 201, r.text
+                assert r.json()["stock_qty"] == 7, r.json()
+                new_id = r.json()["id"]
+                r = client.get(f"/api/r/{state['slug']}")
+                item = next(
+                    i
+                    for c in r.json()["categories"]
+                    for i in c["items"]
+                    if i["id"] == new_id
+                )
+                assert item["stock_qty"] == 7, item
+                r = client.delete(f"/api/restaurants/me/items/{new_id}")
+                assert r.status_code == 204, r.text
+
+            def t_phase4_takeaway():
+                # Takeaway with a 30-minute pickup slot.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "order_type": "takeaway",
+                        "pickup_minutes": 30,
+                        "customer_name": "Takeaway Test",
+                        "items": [{"item_id": state["item2"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 201, r.text
+                body = r.json()
+                assert body["order_type"] == "takeaway", body
+                assert body["table_no"] is None, body
+                assert body["pickup_time"], body
+                assert body["total_paise"] == 12000, body
+                state["order_takeaway"] = body["id"]
+                # No pickup slot, or a slot off the menu, is refused.
+                for bad in [
+                    {"order_type": "takeaway", "items": [{"item_id": state["item2"], "quantity": 1}]},
+                    {"order_type": "takeaway", "pickup_minutes": 10, "items": [{"item_id": state["item2"], "quantity": 1}]},
+                    {"order_type": "takeaway", "pickup_minutes": 60, "items": [{"item_id": state["item2"], "quantity": 1}]},
+                ]:
+                    r = client.post(f"/api/r/{state['slug']}/orders", json=bad)
+                    assert r.status_code == 400, (bad, r.status_code)
+                # Dine-in still needs a table number.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={"items": [{"item_id": state["item2"], "quantity": 1}]},
+                )
+                assert r.status_code == 400, r.status_code
+                # A table number on a takeaway order is ignored.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "order_type": "takeaway",
+                        "pickup_minutes": 15,
+                        "table_no": 9,
+                        "items": [{"item_id": state["item2"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 201, r.text
+                assert r.json()["table_no"] is None, r.json()
+                assert r.json()["pickup_time"], r.json()
+
+            def t_phase4_coupons():
+                r = client.post(
+                    "/api/restaurants/me/coupons",
+                    json={
+                        "code": "welcome10",
+                        "discount_type": "percent",
+                        "value": 10,
+                        "min_order_paise": 0,
+                    },
+                )
+                assert r.status_code == 201, r.text
+                body = r.json()
+                assert body["code"] == "WELCOME10", body  # codes are upper-cased
+                state["coupon_welcome"] = body["id"]
+                r = client.post(
+                    "/api/restaurants/me/coupons",
+                    json={
+                        "code": "FLAT50",
+                        "discount_type": "flat",
+                        "value": 5000,
+                        "min_order_paise": 10000,
+                        "expires_at": "2999-12-31",
+                    },
+                )
+                assert r.status_code == 201, r.text
+                state["coupon_flat"] = r.json()["id"]
+                # Duplicate code and a percent over 100 are refused.
+                r = client.post(
+                    "/api/restaurants/me/coupons",
+                    json={"code": "WELCOME10", "discount_type": "percent", "value": 5},
+                )
+                assert r.status_code == 400, r.status_code
+                r = client.post(
+                    "/api/restaurants/me/coupons",
+                    json={"code": "TOOBIG", "discount_type": "percent", "value": 150},
+                )
+                assert r.status_code == 400, r.status_code
+                r = client.get("/api/restaurants/me/coupons")
+                assert len(r.json()) == 2, r.json()
+                # Validate: 10% of ₹120 is ₹12 off.
+                r = client.post(
+                    f"/api/r/{state['slug']}/coupons/validate",
+                    json={"code": "welcome10", "subtotal_paise": 12000},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["valid"] is True
+                assert r.json()["discount_paise"] == 1200
+                assert r.json()["code"] == "WELCOME10"
+                # Unknown code never 400s — it answers valid=false.
+                r = client.post(
+                    f"/api/r/{state['slug']}/coupons/validate",
+                    json={"code": "NOPE", "subtotal_paise": 12000},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["valid"] is False
+                # The discount is computed server-side at order time.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 6,
+                        "coupon_code": "welcome10",
+                        "items": [{"item_id": state["item2"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 201, r.text
+                body = r.json()
+                assert body["total_paise"] == 10800, body
+                assert body["discount_paise"] == 1200, body
+                assert body["coupon_code"] == "WELCOME10"
+                state["order_coupon"] = body["id"]
+                # Below the minimum order the coupon is refused.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 6,
+                        "coupon_code": "FLAT50",
+                        "items": [{"item_id": state["item3"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 400, r.status_code
+                assert "minimum order" in r.json()["detail"], r.json()
+                # An expired coupon is refused too.
+                r = client.post(
+                    "/api/restaurants/me/coupons",
+                    json={
+                        "code": "OLD5",
+                        "discount_type": "percent",
+                        "value": 5,
+                        "expires_at": "2020-01-01",
+                    },
+                )
+                assert r.status_code == 201, r.text
+                r = client.post(
+                    f"/api/r/{state['slug']}/coupons/validate",
+                    json={"code": "OLD5", "subtotal_paise": 12000},
+                )
+                assert r.json()["valid"] is False
+                assert "expired" in r.json()["message"], r.json()
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 6,
+                        "coupon_code": "OLD5",
+                        "items": [{"item_id": state["item2"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 400, r.status_code
+                # A flat discount is capped at the subtotal (total never
+                # goes below zero).
+                r = client.post(
+                    "/api/restaurants/me/coupons",
+                    json={"code": "FLAT999", "discount_type": "flat", "value": 99900},
+                )
+                assert r.status_code == 201, r.text
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 6,
+                        "coupon_code": "FLAT999",
+                        "items": [{"item_id": state["item3"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 201, r.text
+                assert r.json()["total_paise"] == 0, r.json()
+                assert r.json()["discount_paise"] == 4000, r.json()
+                # Pausing a coupon turns it off at once.
+                r = client.patch(
+                    f"/api/restaurants/me/coupons/{state['coupon_welcome']}",
+                    json={"active": False},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["active"] is False
+                r = client.post(
+                    f"/api/r/{state['slug']}/coupons/validate",
+                    json={"code": "WELCOME10", "subtotal_paise": 12000},
+                )
+                assert r.json()["valid"] is False
+                r = client.patch(
+                    f"/api/restaurants/me/coupons/{state['coupon_welcome']}",
+                    json={"active": True},
+                )
+                assert r.status_code == 200, r.text
+
+            def t_phase4_loyalty():
+                phone = "98765 43210"
+                # Reward dish: Filter Coffee, every 5 served orders.
+                r = client.patch(
+                    "/api/restaurants/me/reward",
+                    json={"reward_item_id": state["item3"], "reward_every": 5},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["reward_dish_name"] == "Filter Coffee"
+                assert r.json()["reward_every"] == 5
+                # Five served orders, same phone — one stamp each.
+                for i in range(5):
+                    r = client.post(
+                        f"/api/r/{state['slug']}/orders",
+                        json={
+                            "table_no": 8,
+                            "customer_phone": phone,
+                            "items": [{"item_id": state["item3"], "quantity": 1}],
+                        },
+                    )
+                    assert r.status_code == 201, r.text
+                    order_id = r.json()["id"]
+                    r = client.patch(
+                        f"/api/restaurants/me/orders/{order_id}",
+                        json={"status": "served"},
+                    )
+                    assert r.status_code == 200, r.text
+                    assert r.json()["loyalty_stamps"] == i + 1, r.json()
+                r = client.get(
+                    f"/api/r/{state['slug']}/loyalty",
+                    params={"phone": "9876543210"},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["stamps"] == 5, r.json()
+                assert r.json()["reward_available"] is True
+                assert r.json()["reward_dish_name"] == "Filter Coffee"
+                r = client.get("/api/restaurants/me/loyalty")
+                assert len(r.json()) == 1, r.json()
+                assert r.json()[0]["phone"] == "9876543210"
+                assert r.json()[0]["stamps"] == 5
+                # The 6th order redeems the free dish: the coffee line is
+                # ₹0 and the stamps drop back to 0.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 8,
+                        "customer_phone": phone,
+                        "redeem_reward": True,
+                        "items": [{"item_id": state["item2"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 201, r.text
+                body = r.json()
+                assert body["total_paise"] == 12000, body  # only the dosa
+                free_lines = [
+                    l for l in body["items"] if l["price_paise"] == 0
+                ]
+                assert len(free_lines) == 1, body
+                assert free_lines[0]["name"] == "Filter Coffee"
+                assert "Loyalty reward" in free_lines[0]["note"]
+                assert body["loyalty_stamps"] == 0, body
+                r = client.get(
+                    f"/api/r/{state['slug']}/loyalty",
+                    params={"phone": "9876543210"},
+                )
+                assert r.json()["stamps"] == 0
+                assert r.json()["rewards_earned"] == 1
+                assert r.json()["reward_available"] is False
+                # Redeeming again with no stamps is refused, as is
+                # redeeming without a phone number.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 8,
+                        "customer_phone": phone,
+                        "redeem_reward": True,
+                        "items": [{"item_id": state["item2"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 400, r.status_code
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 8,
+                        "redeem_reward": True,
+                        "items": [{"item_id": state["item2"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 400, r.status_code
+                # Serving the redeemed order earns a stamp for it (it is a
+                # served order, after all) — but serving it twice does not
+                # double-stamp.
+                served_id = body["id"]
+                r = client.patch(
+                    f"/api/restaurants/me/orders/{served_id}",
+                    json={"status": "served"},
+                )
+                assert r.status_code == 200, r.text
+                r = client.get(
+                    f"/api/r/{state['slug']}/loyalty",
+                    params={"phone": "9876543210"},
+                )
+                assert r.json()["stamps"] == 1, r.json()
+                r = client.patch(
+                    f"/api/restaurants/me/orders/{served_id}",
+                    json={"status": "served"},
+                )
+                assert r.status_code == 200, r.text
+                r = client.get(
+                    f"/api/r/{state['slug']}/loyalty",
+                    params={"phone": "9876543210"},
+                )
+                assert r.json()["stamps"] == 1, r.json()
+
+            def t_phase4_ratings_feedback():
+                # Rating before the order is served is refused.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders/{state['order_coupon']}/rate",
+                    json={"ratings": [{"item_id": state["item2"], "stars": 5}]},
+                )
+                assert r.status_code == 400, r.status_code
+                # Serve it, then rate the dosa 5 stars, then change it to 4.
+                r = client.patch(
+                    f"/api/restaurants/me/orders/{state['order_coupon']}",
+                    json={"status": "served"},
+                )
+                assert r.status_code == 200, r.text
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders/{state['order_coupon']}/rate",
+                    json={"ratings": [{"item_id": state["item2"], "stars": 5}]},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["rated"] == 1
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders/{state['order_coupon']}/rate",
+                    json={"ratings": [{"item_id": state["item2"], "stars": 4}]},
+                )
+                assert r.status_code == 200, r.text
+                # A second served order rates the same dish 5 — the
+                # average is (4 + 5) / 2 = 4.5 across 2 ratings.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 6,
+                        "items": [{"item_id": state["item2"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 201, r.text
+                order2_id = r.json()["id"]
+                r = client.patch(
+                    f"/api/restaurants/me/orders/{order2_id}",
+                    json={"status": "served"},
+                )
+                assert r.status_code == 200, r.text
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders/{order2_id}/rate",
+                    json={"ratings": [{"item_id": state["item2"], "stars": 5}]},
+                )
+                assert r.status_code == 200, r.text
+                r = client.get(f"/api/r/{state['slug']}")
+                ratings = {x["item_id"]: x for x in r.json()["ratings"]}
+                assert ratings[state["item2"]]["avg_stars"] == 4.5, ratings
+                assert ratings[state["item2"]]["count"] == 2
+                r = client.get("/api/restaurants/me/ratings")
+                assert len(r.json()) == 1, r.json()
+                assert r.json()[0]["name"] == "Masala Dosa"
+                assert r.json()[0]["avg_stars"] == 4.5
+                # Rating a dish that wasn't on the order is refused, and
+                # 6 stars fails validation.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders/{order2_id}/rate",
+                    json={"ratings": [{"item_id": state["item3"], "stars": 5}]},
+                )
+                assert r.status_code == 400, r.status_code
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders/{order2_id}/rate",
+                    json={"ratings": [{"item_id": state["item2"], "stars": 6}]},
+                )
+                assert r.status_code == 422, r.status_code
+                # Feedback on a served order, then read it back.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders/{order2_id}/feedback",
+                    json={"comment": "Dosa was perfect, extra chutney next time!"},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["feedback"] == "Dosa was perfect, extra chutney next time!"
+                r = client.get(f"/api/r/{state['slug']}/orders/{order2_id}")
+                assert r.json()["feedback"].startswith("Dosa was perfect")
+                r = client.get("/api/restaurants/me/orders")
+                with_feedback = [o for o in r.json() if o["id"] == order2_id]
+                assert with_feedback[0]["feedback"].startswith("Dosa was perfect")
+                # Feedback before serving is refused.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders/{state['order_takeaway']}/feedback",
+                    json={"comment": "Too early"},
+                )
+                assert r.status_code == 400, r.status_code
+
+            def t_phase4_report():
+                # The report must match the Orders tab, computed live
+                # (so it holds no matter how many orders came before).
+                r = client.get("/api/restaurants/me/orders", params={"today": "true"})
+                assert r.status_code == 200, r.text
+                today = [o for o in r.json() if o["status"] != "cancelled"]
+                revenue = sum(o["total_paise"] for o in today)
+                upi = sum(
+                    o["total_paise"]
+                    for o in today
+                    if o["payment_status"] in ("verified", "pending_verification")
+                )
+                r = client.get("/api/restaurants/me/report")
+                assert r.status_code == 200, r.text
+                body = r.json()
+                assert body["orders_count"] == len(today), body
+                assert body["revenue_paise"] == revenue, body
+                assert body["upi_paise"] == upi, body
+                assert body["counter_paise"] == revenue - upi, body
+                assert len(body["best_sellers"]) > 0, body
+                names = {b["name"] for b in body["best_sellers"]}
+                assert "Filter Coffee" in names, names
+                # An empty day reports zeroes; a bad date is refused.
+                r = client.get(
+                    "/api/restaurants/me/report", params={"date": "2000-01-01"}
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["orders_count"] == 0
+                assert r.json()["revenue_paise"] == 0
+                r = client.get(
+                    "/api/restaurants/me/report", params={"date": "not-a-date"}
+                )
+                assert r.status_code == 400, r.status_code
+
+            def t_phase4_table_tent_qr():
+                r = client.get(f"/api/r/{state['slug']}/qr", params={"t": 4})
+                assert r.status_code == 200, r.status_code
+                assert r.headers["content-type"].startswith("image/png")
+                assert r.content[:8] == b"\x89PNG\r\n\x1a\n"
+                assert len(r.content) > 500
+                for bad in [0, 1000]:
+                    r = client.get(f"/api/r/{state['slug']}/qr", params={"t": bad})
+                    assert r.status_code == 400, (bad, r.status_code)
+
             def t_update_item():
                 r = client.put(
                     f"/api/restaurants/me/items/{state['item1']}",
@@ -1032,6 +1577,14 @@ def main():
                 ("phase3 translations", t_phase3_translations),
                 ("phase3 whatsapp number private", t_phase3_whatsapp_number_private),
                 ("phase3 analytics v2", t_phase3_analytics_v2),
+                ("phase4 stock decrement + sold out", t_phase4_stock),
+                ("phase4 create item keeps stock_qty", t_phase4_create_item_stock),
+                ("phase4 takeaway orders", t_phase4_takeaway),
+                ("phase4 coupons", t_phase4_coupons),
+                ("phase4 loyalty stamps + reward", t_phase4_loyalty),
+                ("phase4 ratings + feedback", t_phase4_ratings_feedback),
+                ("phase4 closing report", t_phase4_report),
+                ("phase4 table tent QR", t_phase4_table_tent_qr),
                 ("update item", t_update_item),
                 ("move category up", t_move_category),
                 ("delete item + category", t_delete_item_and_category),

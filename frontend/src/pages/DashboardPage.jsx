@@ -1,9 +1,9 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut, API_BASE, withOutlet } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { rupeesToPaise, formatPaise, VEG_LABELS } from "../lib/format";
+import { rupeesToPaise, formatPaise, formatPickupTime, VEG_LABELS } from "../lib/format";
 import { uploadPhoto } from "../lib/photos";
-import { downloadMenuXlsx, downloadTemplateXlsx } from "../lib/menuFile";
+import { downloadMenuXlsx, downloadReportXlsx, downloadTemplateXlsx } from "../lib/menuFile";
 import MenuImportModal from "./MenuImportModal";
 import {
   DangerButton,
@@ -205,6 +205,7 @@ function ItemForm({ categoryId, initial, ownerId, outletId, translation, onSaved
     name: initial?.name ?? "",
     description: initial?.description ?? "",
     price: initial ? String(initial.price_paise / 100) : "",
+    stock: initial?.stock_qty != null ? String(initial.stock_qty) : "",
     hindiName: translation?.name ?? "",
     hindiDescription: translation?.description ?? "",
     veg: initial?.veg ?? "veg",
@@ -256,6 +257,18 @@ function ItemForm({ categoryId, initial, ownerId, outletId, translation, onSaved
         saved = await apiPost(
           withOutlet("/api/restaurants/me/items", outletId),
           { ...payload, category_id: categoryId },
+          { auth: true },
+        );
+      }
+      // Stock on hand: blank means unlimited. The dedicated endpoint is
+      // used because a null clears it, which the item update can't say.
+      const stockTrimmed = form.stock.trim();
+      const stockValue =
+        stockTrimmed === "" ? null : Math.max(0, parseInt(stockTrimmed, 10) || 0);
+      if (stockValue !== (initial?.stock_qty ?? null)) {
+        saved = await apiPatch(
+          withOutlet(`/api/restaurants/me/items/${saved.id}/stock`, outletId),
+          { stock_qty: stockValue },
           { auth: true },
         );
       }
@@ -314,6 +327,20 @@ function ItemForm({ categoryId, initial, ownerId, outletId, translation, onSaved
             onChange={(e) => set("price", e.target.value)}
             className={inputClass}
             placeholder="249"
+          />
+        </Field>
+      </div>
+      <div className="mt-3">
+        <Field
+          label="Stock on hand (optional)"
+          hint="Blank = unlimited. At 0 the dish shows sold out and can't be ordered."
+        >
+          <input
+            inputMode="numeric"
+            value={form.stock}
+            onChange={(e) => set("stock", e.target.value.replace(/\D/g, ""))}
+            className={inputClass}
+            placeholder="e.g. 20"
           />
         </Field>
       </div>
@@ -444,6 +471,15 @@ function ComboIcon() {
   );
 }
 
+function CouponIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden="true">
+      <path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z" />
+      <path d="M13 5v2M13 17v2M13 11v2" />
+    </svg>
+  );
+}
+
 const ORDER_STATUS_LABELS = {
   placed: "Placed",
   preparing: "Preparing",
@@ -467,13 +503,22 @@ function nextStep(order) {
   return null;
 }
 
+// A dish is out when the owner turned it off OR its stock ran out.
+function isOutOfStock(item) {
+  return !item.in_stock || (item.stock_qty != null && item.stock_qty <= 0);
+}
+
 // Free wa.me alert: opens WhatsApp with a prefilled order summary for the
 // owner's number (set in the profile). Nothing is sent automatically and
 // there is no paid WhatsApp API involved.
 function whatsappAlertUrl(number, order) {
   const lines = order.items.map((l) => `${l.quantity} × ${l.name}`).join(", ");
+  const where =
+    order.order_type === "takeaway"
+      ? "Takeaway"
+      : `Table ${order.table_no}`;
   const text =
-    `New order #${order.number} — Table ${order.table_no}: ${lines}. ` +
+    `New order #${order.number} — ${where}: ${lines}. ` +
     `Total ${formatPaise(order.total_paise)}.` +
     (order.customer_name ? ` ${order.customer_name}` : "");
   return `https://wa.me/${number.replace(/\D/g, "")}?text=${encodeURIComponent(text)}`;
@@ -489,7 +534,10 @@ function OrderCard({ order, onAdvance, onVerifyPayment, onCancel, confirmCancel,
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <span className={big ? "text-3xl font-black" : "text-lg font-bold"}>
-          #{order.number} · Table {order.table_no}
+          #{order.number} ·{" "}
+          {order.order_type === "takeaway"
+            ? "Takeaway"
+            : `Table ${order.table_no}`}
         </span>
         <span
           className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${STATUS_STYLES[order.status]}`}
@@ -504,6 +552,11 @@ function OrderCard({ order, onAdvance, onVerifyPayment, onCancel, confirmCancel,
         })}
         {order.customer_name ? ` · ${order.customer_name}` : ""}
         {order.customer_phone ? ` · ${order.customer_phone}` : ""}
+        {order.order_type === "takeaway" && order.pickup_time ? (
+          <span className="ml-1 font-semibold text-orange-700">
+            · Ready by {formatPickupTime(order.pickup_time)}
+          </span>
+        ) : null}
       </p>
       <ul className={`mt-3 space-y-1.5 ${big ? "text-base" : "text-sm"}`}>
         {order.items.map((line) => (
@@ -529,6 +582,17 @@ function OrderCard({ order, onAdvance, onVerifyPayment, onCancel, confirmCancel,
         <span className="font-semibold">Total</span>
         <span className="font-bold">{formatPaise(order.total_paise)}</span>
       </div>
+      {order.discount_paise > 0 ? (
+        <p className="mt-1 text-xs font-semibold text-green-700">
+          Coupon {order.coupon_code} — saved {formatPaise(order.discount_paise)}
+        </p>
+      ) : null}
+      {order.feedback ? (
+        <p className="mt-2 rounded-lg bg-stone-50 px-3 py-2 text-xs leading-relaxed text-stone-600">
+          <span className="font-semibold text-stone-800">Customer feedback: </span>
+          “{order.feedback}”
+        </p>
+      ) : null}
       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
         {order.payment_status === "verified" ? (
           <span className="rounded-full bg-green-100 px-2 py-0.5 font-bold text-green-800">
@@ -596,6 +660,139 @@ function OrderCard({ order, onAdvance, onVerifyPayment, onCancel, confirmCancel,
         </div>
       ) : null}
     </div>
+  );
+}
+
+function ReportSection({ outletId }) {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const [date, setDate] = useState(todayStr);
+  const [report, setReport] = useState(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const loadReport = useCallback(
+    async (d) => {
+      setLoading(true);
+      try {
+        const data = await apiGet(
+          withOutlet(`/api/restaurants/me/report?date=${d}`, outletId),
+          { auth: true },
+        );
+        setReport(data);
+        setError("");
+      } catch (e) {
+        if (e.status !== 404) setError(e.message);
+        setReport(null);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [outletId],
+  );
+
+  useEffect(() => {
+    loadReport(date);
+  }, [loadReport, date]);
+
+  async function downloadReport() {
+    if (!report) return;
+    try {
+      await downloadReportXlsx(`closing-report-${report.date}.xlsx`, report);
+    } catch {
+      setError("Couldn't download the report — please try again.");
+    }
+  }
+
+  function printReport() {
+    if (!report) return;
+    const win = window.open("", "_blank", "width=700,height=800");
+    if (!win) return;
+    const inr = (paise) => `₹${(paise / 100).toLocaleString("en-IN")}`;
+    const rows = (report.best_sellers ?? [])
+      .map(
+        (b) =>
+          `<tr><td>${b.name}</td><td style="text-align:right">${b.qty}</td><td style="text-align:right">${inr(b.revenue_paise)}</td></tr>`,
+      )
+      .join("");
+    win.document.write(`<!DOCTYPE html><html><head><title>Closing report — ${report.date}</title><style>
+      body { font-family: sans-serif; color: #1c1917; max-width: 560px; margin: 32px auto; padding: 0 16px; }
+      h1 { font-size: 22px; margin: 0; } p.sub { color: #78716c; font-size: 13px; }
+      table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 14px; }
+      td, th { padding: 6px 0; border-bottom: 1px solid #e7e5e4; text-align: left; }
+      .total { font-size: 18px; font-weight: bold; margin-top: 16px; }
+    </style></head><body>
+      <h1>Closing report</h1><p class="sub">${report.date} · MenuQR</p>
+      <table>
+        <tr><td>Orders</td><td style="text-align:right">${report.orders_count}</td></tr>
+        <tr><td>Revenue</td><td style="text-align:right">${inr(report.revenue_paise)}</td></tr>
+        <tr><td>Paid by UPI</td><td style="text-align:right">${inr(report.upi_paise)}</td></tr>
+        <tr><td>Paid at the counter</td><td style="text-align:right">${inr(report.counter_paise)}</td></tr>
+      </table>
+      <h2 style="font-size:16px;margin-top:24px">Best sellers</h2>
+      <table><tr><th>Dish</th><th style="text-align:right">Qty</th><th style="text-align:right">Revenue</th></tr>${rows || '<tr><td colspan="3">No orders that day.</td></tr>'}</table>
+      <script>window.onload = () => window.print();</script>
+    </body></html>`);
+    win.document.close();
+    win.focus();
+  }
+
+  return (
+    <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-lg font-bold">Closing report</h2>
+        <input
+          type="date"
+          value={date}
+          max={todayStr}
+          onChange={(e) => e.target.value && setDate(e.target.value)}
+          aria-label="Report date"
+          className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm outline-none focus:border-green-700"
+        />
+      </div>
+      <ErrorBox message={error} />
+      {loading ? (
+        <Spinner />
+      ) : report ? (
+        <>
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {[
+              [report.orders_count, "orders"],
+              [formatPaise(report.revenue_paise), "revenue"],
+              [formatPaise(report.upi_paise), "by UPI"],
+              [formatPaise(report.counter_paise), "at the counter"],
+            ].map(([value, label]) => (
+              <div key={label} className="rounded-xl bg-stone-50 px-3 py-2.5">
+                <p className="text-lg font-bold text-stone-900">{value}</p>
+                <p className="text-xs text-stone-500">{label}</p>
+              </div>
+            ))}
+          </div>
+          {(report.best_sellers ?? []).length > 0 ? (
+            <ul className="mt-4 space-y-1.5 border-t border-stone-100 pt-3 text-sm">
+              {report.best_sellers.map((b) => (
+                <li key={b.name} className="flex items-baseline justify-between gap-3">
+                  <span>
+                    <span className="font-semibold">{b.qty} × </span>
+                    {b.name}
+                  </span>
+                  <span className="font-semibold">{formatPaise(b.revenue_paise)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-3 text-sm text-stone-600">No orders on this day.</p>
+          )}
+          <div className="mt-4 flex flex-wrap gap-2">
+            <PrimaryButton onClick={downloadReport} className="px-4 py-2 text-sm">
+              Download Excel
+            </PrimaryButton>
+            <GhostButton onClick={printReport} className="px-4 py-2 text-sm">
+              Print report
+            </GhostButton>
+          </div>
+        </>
+      ) : null}
+    </section>
   );
 }
 
@@ -762,28 +959,39 @@ function OrdersSection({ outletId, whatsappNumber }) {
         ) : (
           <ul className="mt-4 divide-y divide-stone-100 border-t border-stone-100">
             {todayOrders.map((order) => (
-              <li
-                key={order.id}
-                className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
-              >
-                <span className="font-bold">#{order.number}</span>
-                <span className="text-stone-600">
-                  Table {order.table_no} ·{" "}
-                  {order.items.map((l) => `${l.quantity}× ${l.name}`).join(", ")}
-                </span>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${STATUS_STYLES[order.status]}`}
-                >
-                  {ORDER_STATUS_LABELS[order.status]}
-                </span>
-                <span className="ml-auto font-semibold">
-                  {formatPaise(order.total_paise)}
-                </span>
+              <li key={order.id} className="py-2.5 text-sm">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="font-bold">#{order.number}</span>
+                  <span className="text-stone-600">
+                    {order.order_type === "takeaway"
+                      ? "Takeaway"
+                      : `Table ${order.table_no}`} ·{" "}
+                    {order.items.map((l) => `${l.quantity}× ${l.name}`).join(", ")}
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${STATUS_STYLES[order.status]}`}
+                  >
+                    {ORDER_STATUS_LABELS[order.status]}
+                  </span>
+                  <span className="ml-auto font-semibold">
+                    {formatPaise(order.total_paise)}
+                  </span>
+                </div>
+                {order.feedback ? (
+                  <p className="mt-1 pl-0 text-xs leading-relaxed text-stone-600">
+                    <span className="font-semibold text-stone-800">
+                      Feedback:{" "}
+                    </span>
+                    “{order.feedback}”
+                  </p>
+                ) : null}
               </li>
             ))}
           </ul>
         )}
       </section>
+
+      <ReportSection outletId={outletId} />
     </div>
   );
 }
@@ -1008,6 +1216,369 @@ function CombosSection({ outletId }) {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function CouponsSection({ outletId, items }) {
+  const [coupons, setCoupons] = useState([]);
+  const [code, setCode] = useState("");
+  const [discountType, setDiscountType] = useState("percent");
+  const [value, setValue] = useState("");
+  const [minOrder, setMinOrder] = useState("");
+  const [expiresAt, setExpiresAt] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(null);
+  const [reward, setReward] = useState(null);
+  const [rewardItemId, setRewardItemId] = useState("");
+  const [rewardEvery, setRewardEvery] = useState("5");
+  const [rewardBusy, setRewardBusy] = useState(false);
+  const [rewardMsg, setRewardMsg] = useState("");
+  const [loyalty, setLoyalty] = useState([]);
+
+  const loadAll = useCallback(async () => {
+    try {
+      const [cs, rw, loy] = await Promise.all([
+        apiGet(withOutlet("/api/restaurants/me/coupons", outletId), { auth: true }),
+        apiGet(withOutlet("/api/restaurants/me/reward", outletId), { auth: true }),
+        apiGet(withOutlet("/api/restaurants/me/loyalty", outletId), { auth: true }),
+      ]);
+      setCoupons(cs);
+      setReward(rw);
+      setRewardItemId(rw.reward_item_id ?? "");
+      setRewardEvery(String(rw.reward_every ?? 5));
+      setLoyalty(loy);
+    } catch (e) {
+      if (e.status !== 404) setError(e.message);
+      setCoupons([]);
+      setLoyalty([]);
+    } finally {
+      setLoaded(true);
+    }
+  }, [outletId]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  async function createCoupon(event) {
+    event.preventDefault();
+    setError("");
+    const valueNum = parseInt(value, 10);
+    if (!code.trim()) {
+      setError("Give the coupon a code, e.g. WELCOME10.");
+      return;
+    }
+    if (!Number.isInteger(valueNum) || valueNum < 1) {
+      setError("Enter a discount value — a percent (1–100) or rupees off.");
+      return;
+    }
+    if (discountType === "percent" && valueNum > 100) {
+      setError("A percent coupon can't be over 100%.");
+      return;
+    }
+    const minPaise = minOrder.trim()
+      ? rupeesToPaise(minOrder)
+      : 0;
+    if (minPaise === null) {
+      setError("Enter a valid minimum order in rupees.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiPost(
+        withOutlet("/api/restaurants/me/coupons", outletId),
+        {
+          code: code.trim(),
+          discount_type: discountType,
+          value: discountType === "flat" ? rupeesToPaise(String(valueNum)) : valueNum,
+          min_order_paise: minPaise,
+          expires_at: expiresAt,
+        },
+        { auth: true },
+      );
+      setCode("");
+      setValue("");
+      setMinOrder("");
+      setExpiresAt("");
+      loadAll();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleCoupon(coupon) {
+    try {
+      await apiPatch(
+        withOutlet(`/api/restaurants/me/coupons/${coupon.id}`, outletId),
+        { active: !coupon.active },
+        { auth: true },
+      );
+      loadAll();
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  async function deleteCoupon(id) {
+    try {
+      await apiDelete(
+        withOutlet(`/api/restaurants/me/coupons/${id}`, outletId),
+        { auth: true },
+      );
+      setConfirmDelete(null);
+      loadAll();
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  async function saveReward(event) {
+    event.preventDefault();
+    setRewardMsg("");
+    const every = parseInt(rewardEvery, 10);
+    if (!Number.isInteger(every) || every < 1 || every > 20) {
+      setRewardMsg("Pick a number of orders between 1 and 20.");
+      return;
+    }
+    setRewardBusy(true);
+    try {
+      const saved = await apiPatch(
+        withOutlet("/api/restaurants/me/reward", outletId),
+        {
+          reward_item_id: rewardItemId || null,
+          reward_every: every,
+        },
+        { auth: true },
+      );
+      setReward(saved);
+      setRewardMsg(
+        saved.reward_dish_name
+          ? `Saved — every ${saved.reward_every} served orders earn a free ${saved.reward_dish_name}.`
+          : "Saved — no reward dish set.",
+      );
+      loadAll();
+    } catch (e) {
+      setRewardMsg(e.message);
+    } finally {
+      setRewardBusy(false);
+    }
+  }
+
+  if (!loaded) return <Spinner />;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-xl font-bold">Coupons &amp; loyalty</h2>
+        <p className="text-sm text-stone-500">
+          Discount codes customers type at checkout, and the free dish that
+          brings them back. Both are checked on the server, so a code or a
+          reward can&rsquo;t be faked.
+        </p>
+      </div>
+
+      <form
+        onSubmit={createCoupon}
+        className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6"
+      >
+        <p className="font-bold">Create a coupon</p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <Field label="Coupon code" hint="Customers type this at checkout. Uppercase is fine — codes are case-insensitive.">
+            <input
+              required
+              value={code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              className={inputClass}
+              placeholder="WELCOME10"
+            />
+          </Field>
+          <Field label="Discount type">
+            <select
+              value={discountType}
+              onChange={(e) => setDiscountType(e.target.value)}
+              className={inputClass}
+            >
+              <option value="percent">Percent off (%)</option>
+              <option value="flat">Flat off (₹)</option>
+            </select>
+          </Field>
+          <Field
+            label={discountType === "percent" ? "Percent off (1–100)" : "Flat off (₹)"}
+          >
+            <input
+              required
+              inputMode="numeric"
+              value={value}
+              onChange={(e) => setValue(e.target.value.replace(/\D/g, ""))}
+              className={inputClass}
+              placeholder={discountType === "percent" ? "10" : "50"}
+            />
+          </Field>
+          <Field label="Minimum order (₹, optional)">
+            <input
+              inputMode="decimal"
+              value={minOrder}
+              onChange={(e) => setMinOrder(e.target.value)}
+              className={inputClass}
+              placeholder="e.g. 299"
+            />
+          </Field>
+          <Field label="Expires on (optional)" hint="Leave blank and the coupon never expires.">
+            <input
+              type="date"
+              value={expiresAt}
+              onChange={(e) => setExpiresAt(e.target.value)}
+              className={inputClass}
+            />
+          </Field>
+        </div>
+        <ErrorBox message={error} />
+        <PrimaryButton type="submit" disabled={busy} className="mt-4">
+          {busy ? "Creating…" : "Create coupon"}
+        </PrimaryButton>
+      </form>
+
+      {coupons.length === 0 ? (
+        <p className="text-sm text-stone-600">
+          No coupons yet — create your first one above.
+        </p>
+      ) : (
+        <div className="space-y-3">
+          {coupons.map((coupon) => (
+            <div
+              key={coupon.id}
+              className="flex flex-wrap items-center gap-3 rounded-2xl border border-stone-200 bg-white p-4 shadow-sm"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="flex flex-wrap items-center gap-2 font-bold">
+                  {coupon.code}
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                      coupon.active
+                        ? "bg-green-100 text-green-800"
+                        : "bg-stone-200 text-stone-600"
+                    }`}
+                  >
+                    {coupon.active ? "Live" : "Paused"}
+                  </span>
+                </p>
+                <p className="mt-0.5 text-sm text-stone-600">
+                  {coupon.discount_type === "percent"
+                    ? `${coupon.value}% off`
+                    : `${formatPaise(coupon.value)} off`}
+                  {coupon.min_order_paise > 0
+                    ? ` · min order ${formatPaise(coupon.min_order_paise)}`
+                    : ""}
+                  {coupon.expires_at ? ` · expires ${coupon.expires_at}` : " · never expires"}
+                </p>
+              </div>
+              <GhostButton onClick={() => toggleCoupon(coupon)}>
+                {coupon.active ? "Pause" : "Activate"}
+              </GhostButton>
+              {confirmDelete === coupon.id ? (
+                <div className="flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm">
+                  <span className="font-medium text-red-800">Delete {coupon.code}?</span>
+                  <DangerButton
+                    onClick={() => deleteCoupon(coupon.id)}
+                    className="px-2.5 py-1 text-xs"
+                  >
+                    Yes, delete
+                  </DangerButton>
+                  <GhostButton
+                    onClick={() => setConfirmDelete(null)}
+                    className="px-2.5 py-1 text-xs"
+                  >
+                    Keep
+                  </GhostButton>
+                </div>
+              ) : (
+                <DangerButton onClick={() => setConfirmDelete(coupon.id)}>
+                  Delete
+                </DangerButton>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <form
+        onSubmit={saveReward}
+        className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6"
+      >
+        <p className="font-bold">Loyalty reward</p>
+        <p className="mt-1 text-sm text-stone-600">
+          Customers earn one stamp per served order (tracked by their phone
+          number). After enough stamps they get a free dish at checkout.
+        </p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <Field label="Free reward dish">
+            <select
+              value={rewardItemId}
+              onChange={(e) => setRewardItemId(e.target.value)}
+              className={inputClass}
+            >
+              <option value="">No reward dish set</option>
+              {items.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name} · {formatPaise(item.price_paise)}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Served orders to earn it">
+            <input
+              inputMode="numeric"
+              value={rewardEvery}
+              onChange={(e) => setRewardEvery(e.target.value.replace(/\D/g, ""))}
+              className={inputClass}
+              placeholder="5"
+            />
+          </Field>
+        </div>
+        {rewardMsg ? (
+          <p className="mt-2 text-sm font-medium text-green-700">{rewardMsg}</p>
+        ) : null}
+        <PrimaryButton type="submit" disabled={rewardBusy} className="mt-4">
+          {rewardBusy ? "Saving…" : "Save loyalty reward"}
+        </PrimaryButton>
+      </form>
+
+      <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
+        <h3 className="font-bold">Loyalty stamps</h3>
+        {loyalty.length === 0 ? (
+          <p className="mt-2 text-sm text-stone-600">
+            No stamps yet — they appear here once customers order with a phone
+            number and their orders are served.
+          </p>
+        ) : (
+          <ul className="mt-3 divide-y divide-stone-100 border-t border-stone-100">
+            {loyalty.map((row) => (
+              <li
+                key={row.phone}
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
+              >
+                <span className="font-semibold">{row.phone}</span>
+                <span className="text-stone-600">
+                  ⭐ {row.stamps} {row.stamps === 1 ? "stamp" : "stamps"}
+                  {row.rewards_earned > 0
+                    ? ` · ${row.rewards_earned} reward${row.rewards_earned === 1 ? "" : "s"} earned`
+                    : ""}
+                </span>
+                {row.reward_available ? (
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                    Free {row.reward_dish_name} waiting
+                  </span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </div>
   );
 }
@@ -1237,6 +1808,80 @@ function StaffSection({ outletId, restaurantSlug }) {
   );
 }
 
+function TableTentsCard({ restaurant }) {
+  const [tables, setTables] = useState("10");
+
+  function printTents() {
+    const count = Math.max(1, Math.min(100, parseInt(tables, 10) || 10));
+    const win = window.open("", "_blank", "width=900,height=800");
+    if (!win) return;
+    const cards = Array.from({ length: count }, (_, i) => i + 1)
+      .map(
+        (n) => `
+        <div class="tent">
+          <div class="name">${restaurant.name}</div>
+          <img src="${API_BASE}/api/r/${restaurant.slug}/qr?t=${n}" alt="QR code for table ${n}" />
+          <div class="table">Table ${n}</div>
+          <div class="hint">Scan to see the menu &amp; order</div>
+        </div>`,
+      )
+      .join("");
+    win.document.write(`<!DOCTYPE html><html><head><title>Table tents — ${restaurant.name}</title><style>
+      body { font-family: sans-serif; margin: 0; }
+      .page { display: grid; grid-template-columns: 1fr 1fr; }
+      .tent { border: 1px dashed #a8a29e; text-align: center; padding: 28px 12px; break-inside: avoid; }
+      .tent img { width: 170px; height: 170px; }
+      .name { font-size: 15px; font-weight: bold; color: #166534; }
+      .table { font-size: 30px; font-weight: 900; margin-top: 6px; }
+      .hint { font-size: 12px; color: #78716c; margin-top: 4px; }
+    </style></head><body><div class="page">${cards}</div>
+    <script>
+      // Wait for every tent QR to arrive before printing — printing on
+      // load would send blank squares to the printer for any image still
+      // in flight.
+      const imgs = Array.from(document.images);
+      Promise.all(
+        imgs.map(
+          (img) =>
+            img.complete
+              ? 1
+              : new Promise((res) => {
+                  img.onload = res;
+                  img.onerror = res;
+                }),
+        ),
+      ).then(() => window.print());
+    </script></body></html>`);
+    win.document.close();
+    win.focus();
+  }
+
+  return (
+    <div className="mt-4 rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
+      <h3 className="text-lg font-bold">Table tents — one QR per table</h3>
+      <p className="mt-1 text-sm leading-relaxed text-stone-600">
+        Each tent&rsquo;s QR opens the menu with that table already filled
+        in, so customers never type their table number. Print one per table
+        and stand them up where customers sit.
+      </p>
+      <div className="mt-4 flex flex-wrap items-end gap-2">
+        <Field label="How many tables?">
+          <input
+            inputMode="numeric"
+            value={tables}
+            onChange={(e) => setTables(e.target.value.replace(/\D/g, "").slice(0, 3))}
+            className={inputClass}
+            placeholder="10"
+          />
+        </Field>
+        <PrimaryButton onClick={printTents} className="px-4 py-2 text-sm">
+          Preview &amp; print table tents
+        </PrimaryButton>
+      </div>
+    </div>
+  );
+}
+
 export default function DashboardPage() {
   const { user } = useAuth();
   const [restaurant, setRestaurant] = useState(null);
@@ -1260,6 +1905,7 @@ export default function DashboardPage() {
   const [specialFor, setSpecialFor] = useState(null);
   const [specialPrice, setSpecialPrice] = useState("");
   const [translations, setTranslations] = useState({});
+  const [ratings, setRatings] = useState([]);
   const [showImport, setShowImport] = useState(false);
 
   const loadAll = useCallback(async () => {
@@ -1347,6 +1993,9 @@ export default function DashboardPage() {
       apiGet(withOutlet("/api/restaurants/me/analytics", outletId), { auth: true })
         .then(setAnalytics)
         .catch((e) => setError(e.message));
+      apiGet(withOutlet("/api/restaurants/me/ratings", outletId), { auth: true })
+        .then(setRatings)
+        .catch(() => setRatings([]));
     }
   }, [tab, restaurant, outletId]);
 
@@ -1582,7 +2231,9 @@ export default function DashboardPage() {
     ...(analytics?.views_per_day.map((d) => d.views) ?? [1]),
   );
   const dishCount = items.length;
-  const inStockCount = items.filter((i) => i.in_stock).length;
+  // Stock-aware: a dish at 0 stock counts as out, even if its in_stock
+  // flag is still on (the flag is only what the owner toggled by hand).
+  const inStockCount = items.filter((i) => !isOutOfStock(i)).length;
   const todayViews =
     analytics?.views_per_day?.[analytics.views_per_day.length - 1]?.views ?? 0;
   const topDish = analytics?.most_viewed?.[0];
@@ -1609,6 +2260,7 @@ export default function DashboardPage() {
     ["orders", "Orders", <OrdersIcon key="orders" />],
     ["menu", "Menu", <ListIcon key="menu" />],
     ["combos", "Combos", <ComboIcon key="combos" />],
+    ["coupons", "Coupons", <CouponIcon key="coupons" />],
     ["qr", "QR code", <QrIcon key="qr" />],
     ["staff", "Staff", <StaffIcon key="staff" />],
     ["analytics", "Analytics", <ChartIcon key="analytics" />],
@@ -1791,6 +2443,10 @@ export default function DashboardPage() {
 
           {tab === "combos" && <CombosSection outletId={outletId} />}
 
+          {tab === "coupons" && (
+            <CouponsSection outletId={outletId} items={items} />
+          )}
+
           {tab === "staff" && (
             <StaffSection outletId={outletId} restaurantSlug={restaurant.slug} />
           )}
@@ -1947,7 +2603,7 @@ export default function DashboardPage() {
                         <Fragment key={item.id}>
                         <div
                           className={`flex flex-wrap items-center gap-x-3 gap-y-2 py-3 ${
-                            item.in_stock ? "" : "opacity-60"
+                            isOutOfStock(item) ? "opacity-60" : ""
                           }`}
                         >
                           {item.photo_url ? (
@@ -1975,6 +2631,19 @@ export default function DashboardPage() {
                               {!item.in_stock ? (
                                 <span className="rounded-full bg-stone-200 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap text-stone-600">
                                   Sold out
+                                </span>
+                              ) : item.stock_qty != null && item.stock_qty <= 0 ? (
+                                <span className="rounded-full bg-stone-200 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap text-stone-600">
+                                  Sold out — no stock
+                                </span>
+                              ) : item.stock_qty != null && item.stock_qty < 5 ? (
+                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap text-amber-800">
+                                  Low stock: {item.stock_qty} left
+                                </span>
+                              ) : null}
+                              {item.stock_qty != null && item.stock_qty >= 5 ? (
+                                <span className="text-[11px] font-medium whitespace-nowrap text-stone-500">
+                                  Stock: {item.stock_qty}
                                 </span>
                               ) : null}
                               {specials[item.id] !== undefined ? (
@@ -2129,8 +2798,9 @@ export default function DashboardPage() {
           )}
 
           {tab === "qr" && (
-            <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr]">
-              <div className="rounded-2xl border border-stone-200 bg-white p-6 text-center shadow-sm">
+            <>
+              <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr]">
+                <div className="rounded-2xl border border-stone-200 bg-white p-6 text-center shadow-sm">
                 <h2 className="text-lg font-bold">Your table QR code</h2>
                 <img
                   src={qrUrl}
@@ -2187,7 +2857,9 @@ export default function DashboardPage() {
                   to your menu URL — the table number is filled in for them.
                 </p>
               </div>
-            </div>
+              </div>
+              <TableTentsCard restaurant={restaurant} />
+            </>
           )}
 
           {tab === "analytics" && (
@@ -2386,6 +3058,31 @@ export default function DashboardPage() {
                         </div>
                       ))}
                     </div>
+                  </div>
+                  <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
+                    <h2 className="text-lg font-bold">Dish ratings</h2>
+                    {ratings.length === 0 ? (
+                      <p className="mt-2 text-sm text-stone-600">
+                        No ratings yet — customers can rate dishes once their
+                        order is served.
+                      </p>
+                    ) : (
+                      <ul className="mt-4 space-y-3">
+                        {ratings.map((row) => (
+                          <li key={row.item_id} className="flex items-center gap-3 text-sm">
+                            <span className="min-w-0 flex-1 truncate font-medium">
+                              {row.name}
+                            </span>
+                            <span className="font-semibold text-amber-700">
+                              ★ {row.avg_stars.toFixed(1)}
+                            </span>
+                            <span className="w-20 shrink-0 text-right text-stone-500">
+                              {row.count} rating{row.count === 1 ? "" : "s"}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 </>
               )}
