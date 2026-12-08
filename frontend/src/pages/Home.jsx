@@ -1,64 +1,12 @@
 import { Link } from "react-router-dom";
-
-// Fixed decorative QR-style mark (same motif as the sign-in brand panel).
-const QR_CELLS = [
-  1, 1, 1, 0, 1, 0, 1,
-  1, 0, 1, 0, 0, 1, 1,
-  1, 1, 1, 1, 0, 1, 0,
-  0, 0, 1, 0, 1, 0, 1,
-  1, 0, 1, 1, 1, 0, 0,
-  0, 1, 0, 1, 0, 1, 1,
-  1, 1, 0, 0, 1, 1, 1,
-];
-
-function QrMark({ dark = false }) {
-  return (
-    <div
-      aria-hidden="true"
-      className="grid w-24 grid-cols-7 gap-[3px]"
-    >
-      {QR_CELLS.map((filled, i) => (
-        <span
-          key={i}
-          className={`aspect-square rounded-[2px] ${
-            filled
-              ? dark
-                ? "bg-green-800"
-                : "bg-white"
-              : dark
-                ? "bg-green-800/15"
-                : "bg-white/15"
-          }`}
-        />
-      ))}
-    </div>
-  );
-}
-
-// Indian veg / non-veg mark: a square with a filled dot inside.
-function VegMark({ veg }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center border-2 ${
-        veg ? "border-green-700" : "border-amber-800"
-      }`}
-    >
-      <span
-        className={`h-1.5 w-1.5 rounded-full ${
-          veg ? "bg-green-700" : "bg-amber-800"
-        }`}
-      />
-    </span>
-  );
-}
+import { QrMark, VegMark } from "../components/ui";
 
 const SAMPLE_DISHES = [
   {
     name: "Masala Dosa",
     desc: "Crisp dosa, potato masala, chutney",
     price: "₹120",
-    veg: true,
+    veg: "veg",
     tag: "Bestseller",
     tile: "M",
     tileClass: "bg-amber-100 text-amber-800",
@@ -67,7 +15,7 @@ const SAMPLE_DISHES = [
     name: "Paneer Butter Masala",
     desc: "Paneer in a rich tomato-butter gravy",
     price: "₹220",
-    veg: true,
+    veg: "veg",
     tag: null,
     tile: "P",
     tileClass: "bg-orange-100 text-orange-800",
@@ -76,7 +24,7 @@ const SAMPLE_DISHES = [
     name: "Chicken Biryani",
     desc: "Hyderabadi style, raita on the side",
     price: "₹260",
-    veg: false,
+    veg: "non-veg",
     tag: null,
     tile: "C",
     tileClass: "bg-rose-100 text-rose-800",
@@ -85,7 +33,7 @@ const SAMPLE_DISHES = [
     name: "Filter Coffee",
     desc: "Strong, frothy, South Indian style",
     price: "₹40",
-    veg: true,
+    veg: "veg",
     tag: null,
     tile: "F",
     tileClass: "bg-stone-200 text-stone-700",
@@ -177,6 +125,13 @@ function PhoneMockup() {
               ))}
             </div>
 
+            <div className="mt-4 flex items-center justify-between rounded-xl bg-green-800 px-3 py-2 text-white">
+              <span className="text-xs font-semibold">2 items · ₹240</span>
+              <span className="rounded-md bg-white px-2.5 py-1 text-[11px] font-bold text-green-800">
+                View cart
+              </span>
+            </div>
+
             <p className="mt-4 border-t border-stone-100 pt-3 text-center text-[11px] text-stone-400">
               No app to install — this is what a customer sees
             </p>
@@ -197,7 +152,7 @@ const STEPS = [
   {
     n: "02",
     title: "Print one QR code",
-    text: "Download the QR for your restaurant, print it, and put it on every table.",
+    text: "Download the QR for your restaurant, print it, and put it on every table. Customers scan it to see the menu — and order from the table.",
   },
   {
     n: "03",
@@ -229,7 +184,7 @@ const FEATURES = [
   },
   {
     title: "No app to install",
-    text: "Customers scan and read. Nothing to download, no account needed, works on any phone.",
+    text: "Customers scan, browse and order. Nothing to download, no account needed, works on any phone.",
   },
 ];
 
@@ -354,27 +309,28 @@ export default function Home() {
         </ul>
       </section>
 
-      {/* Coming soon */}
+      {/* Table ordering — live now */}
       <section className="mx-auto max-w-6xl px-4 pb-16">
-        <div className="flex flex-col gap-4 rounded-2xl border border-orange-200 bg-orange-50 px-6 py-6 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-4 rounded-2xl border border-green-200 bg-green-50 px-6 py-6 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <p className="text-xs font-bold tracking-wide text-orange-800 uppercase">
-              Coming soon
+            <p className="text-xs font-bold tracking-wide text-green-700 uppercase">
+              Live now
             </p>
             <h3 className="mt-1 text-lg font-bold">
-              Next up: order from the table.
+              Order from the table — it&rsquo;s live.
             </h3>
             <p className="mt-1 max-w-xl text-sm text-stone-600">
               Customers add dishes, pick a table number, and pay by UPI — no
               payment gateway, no commission. The kitchen sees the ticket the
-              moment it&rsquo;s placed.
+              moment it&rsquo;s placed, and customers watch their order go
+              from Placed to Served.
             </p>
           </div>
           <Link
             to="/signup"
-            className="shrink-0 rounded-lg bg-orange-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-orange-800"
+            className="shrink-0 rounded-lg bg-green-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-green-800"
           >
-            Be ready for it
+            Set up table ordering
           </Link>
         </div>
       </section>
@@ -386,8 +342,9 @@ export default function Home() {
         </p>
         <p className="mt-3 text-lg font-semibold">Free. Forever.</p>
         <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-stone-600">
-          One restaurant, unlimited dishes, unlimited scans. No card on file,
-          no trial that runs out, no watermark on your menu.
+          One restaurant, unlimited dishes, unlimited scans — and unlimited
+          table orders. No card on file, no trial that runs out, no watermark
+          on your menu.
         </p>
       </section>
 

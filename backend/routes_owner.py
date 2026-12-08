@@ -6,6 +6,7 @@ a restaurant the caller owns. Unknown or foreign ids answer 404 so nothing
 about other owners' data leaks.
 """
 import uuid
+from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import desc, func
@@ -16,6 +17,7 @@ import schemas
 from auth import get_current_user_id, parse_owner_id
 from database import get_db
 from models import slugify
+from routes_public import _order_out
 
 router = APIRouter()
 
@@ -113,6 +115,7 @@ def upsert_my_restaurant(
             address=body.address,
             hours=body.hours,
             phone=body.phone,
+            upi_id=body.upi_id,
         )
         db.add(restaurant)
     else:
@@ -122,6 +125,7 @@ def upsert_my_restaurant(
         restaurant.address = body.address
         restaurant.hours = body.hours
         restaurant.phone = body.phone
+        restaurant.upi_id = body.upi_id
     db.commit()
     db.refresh(restaurant)
     return restaurant
@@ -408,3 +412,252 @@ def get_analytics(
         ],
         total_views=total or 0,
     )
+
+
+# ------------------------------------------------------------------- orders
+
+def _my_order(
+    db: Session, owner_id: uuid.UUID, order_id: uuid.UUID
+) -> models.Order:
+    order = (
+        db.query(models.Order)
+        .join(models.Restaurant)
+        .filter(
+            models.Order.id == order_id,
+            models.Restaurant.owner_id == owner_id,
+        )
+        .first()
+    )
+    if order is None:
+        raise HTTPException(status_code=404, detail="Order not found")
+    return order
+
+
+@router.get("/restaurants/me/orders", response_model=list[schemas.OrderOut])
+def list_orders(
+    status: str | None = None,
+    today: bool = False,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Owner's orders, newest first. ``status=active`` keeps only orders
+    still being worked on (placed / preparing / ready); ``today=true``
+    keeps only today's orders (for the history + takings view)."""
+    restaurant = _my_restaurant(db, parse_owner_id(user_id))
+    q = db.query(models.Order).filter(
+        models.Order.restaurant_id == restaurant.id
+    )
+    if status == "active":
+        q = q.filter(
+            models.Order.status.in_(("placed", "preparing", "ready"))
+        )
+    elif status in models.ORDER_STATUSES:
+        q = q.filter(models.Order.status == status)
+    if today:
+        start = datetime.now(timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        q = q.filter(models.Order.created_at >= start)
+    orders = (
+        q.order_by(desc(models.Order.created_at), desc(models.Order.number))
+        .limit(200)
+        .all()
+    )
+    return [_order_out(db, o) for o in orders]
+
+
+@router.patch("/restaurants/me/orders/{order_id}", response_model=schemas.OrderOut)
+def update_order(
+    order_id: uuid.UUID,
+    body: schemas.OrderStatusUpdate,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Move an order along placed → preparing → ready → served (or cancel
+    it), and/or confirm a UPI payment the customer marked as paid."""
+    order = _my_order(db, parse_owner_id(user_id), order_id)
+    if body.status is not None:
+        if order.status == "cancelled" and body.status != "cancelled":
+            raise HTTPException(
+                status_code=400, detail="A cancelled order cannot be reopened"
+            )
+        order.status = body.status
+    if body.payment_status is not None:
+        order.payment_status = body.payment_status
+    db.commit()
+    db.refresh(order)
+    return _order_out(db, order)
+
+
+# ------------------------------------------------------------------- combos
+
+def _my_combo(
+    db: Session, owner_id: uuid.UUID, combo_id: uuid.UUID
+) -> models.Combo:
+    combo = (
+        db.query(models.Combo)
+        .join(models.Restaurant)
+        .filter(
+            models.Combo.id == combo_id,
+            models.Restaurant.owner_id == owner_id,
+        )
+        .first()
+    )
+    if combo is None:
+        raise HTTPException(status_code=404, detail="Combo not found")
+    return combo
+
+
+def _validate_combo_items(
+    db: Session, owner_id: uuid.UUID, item_ids: list[uuid.UUID]
+) -> None:
+    """Every item in a combo must belong to the owner's restaurant."""
+    if len(set(item_ids)) != len(item_ids):
+        raise HTTPException(
+            status_code=400, detail="A combo cannot repeat the same dish"
+        )
+    found = (
+        db.query(models.Item.id)
+        .join(models.Category)
+        .join(models.Restaurant)
+        .filter(
+            models.Item.id.in_(item_ids),
+            models.Restaurant.owner_id == owner_id,
+        )
+        .count()
+    )
+    if found != len(item_ids):
+        raise HTTPException(
+            status_code=400, detail="Every combo dish must be on your menu"
+        )
+
+
+@router.get("/restaurants/me/combos", response_model=list[schemas.ComboOut])
+def list_combos(
+    user_id: str = Depends(get_current_user_id), db: Session = Depends(get_db)
+):
+    restaurant = _my_restaurant(db, parse_owner_id(user_id))
+    return (
+        db.query(models.Combo)
+        .filter(models.Combo.restaurant_id == restaurant.id)
+        .order_by(models.Combo.created_at)
+        .all()
+    )
+
+
+@router.post(
+    "/restaurants/me/combos", response_model=schemas.ComboOut, status_code=201
+)
+def create_combo(
+    body: schemas.ComboCreate,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    owner_id = parse_owner_id(user_id)
+    restaurant = _my_restaurant(db, owner_id)
+    _validate_combo_items(db, owner_id, body.item_ids)
+    combo = models.Combo(
+        restaurant_id=restaurant.id,
+        name=body.name.strip(),
+        item_ids=[str(i) for i in body.item_ids],
+        price_paise=body.price_paise,
+        active=body.active,
+    )
+    db.add(combo)
+    db.commit()
+    db.refresh(combo)
+    return combo
+
+
+@router.patch("/restaurants/me/combos/{combo_id}", response_model=schemas.ComboOut)
+def update_combo(
+    combo_id: uuid.UUID,
+    body: schemas.ComboUpdate,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    owner_id = parse_owner_id(user_id)
+    combo = _my_combo(db, owner_id, combo_id)
+    if body.name is not None:
+        combo.name = body.name.strip()
+    if body.item_ids is not None:
+        _validate_combo_items(db, owner_id, body.item_ids)
+        combo.item_ids = [str(i) for i in body.item_ids]
+    if body.price_paise is not None:
+        combo.price_paise = body.price_paise
+    if body.active is not None:
+        combo.active = body.active
+    db.commit()
+    db.refresh(combo)
+    return combo
+
+
+@router.delete("/restaurants/me/combos/{combo_id}", status_code=204)
+def delete_combo(
+    combo_id: uuid.UUID,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    combo = _my_combo(db, parse_owner_id(user_id), combo_id)
+    db.delete(combo)
+    db.commit()
+    return None
+
+
+# ------------------------------------------------------------------ specials
+
+@router.get("/restaurants/me/specials", response_model=list[schemas.SpecialOut])
+def list_specials(
+    user_id: str = Depends(get_current_user_id), db: Session = Depends(get_db)
+):
+    """Today's active specials for the owner's dishes (what the menu tab
+    uses to show the special toggle state)."""
+    restaurant = _my_restaurant(db, parse_owner_id(user_id))
+    return (
+        db.query(models.Special)
+        .join(models.Item, models.Special.item_id == models.Item.id)
+        .join(models.Category, models.Item.category_id == models.Category.id)
+        .filter(
+            models.Category.restaurant_id == restaurant.id,
+            models.Special.active.is_(True),
+            models.Special.date == date.today().isoformat(),
+        )
+        .all()
+    )
+
+
+@router.patch(
+    "/restaurants/me/items/{item_id}/special", response_model=schemas.SpecialOut
+)
+def set_special(
+    item_id: uuid.UUID,
+    body: schemas.SpecialIn,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Mark a dish as today's special at a special price, or clear it
+    (send ``special_price_paise: null``). The special only applies today."""
+    item = _my_item(db, parse_owner_id(user_id), item_id)
+    today = date.today().isoformat()
+    if body.special_price_paise is None:
+        db.query(models.Special).filter(
+            models.Special.item_id == item.id
+        ).delete()
+        db.commit()
+        return schemas.SpecialOut(
+            item_id=item.id, special_price_paise=0, active=False, date=today
+        )
+    special = (
+        db.query(models.Special)
+        .filter(models.Special.item_id == item.id)
+        .first()
+    )
+    if special is None:
+        special = models.Special(item_id=item.id)
+        db.add(special)
+    special.special_price_paise = body.special_price_paise
+    special.active = True
+    special.date = today
+    db.commit()
+    db.refresh(special)
+    return special

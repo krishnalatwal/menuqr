@@ -33,10 +33,14 @@ export default function App() {
     navigate("/", { replace: true });
   }
 
+  // The public menu has its own "Menu powered by MenuQR" credit, so the
+  // app footer would repeat it — hide it on /r/* routes.
+  const isPublicMenu = location.pathname.startsWith("/r/");
+
   return (
     <div className="min-h-screen">
       <header className="border-b border-stone-200 bg-white">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
           <Link to="/" className="text-lg font-bold tracking-tight">
             <span className="text-green-700">Menu</span>
             <span className="text-orange-700">QR</span>
@@ -79,9 +83,11 @@ export default function App() {
       <main>
         <Outlet />
       </main>
-      <footer className="border-t border-stone-200 py-6 text-center text-xs text-stone-400">
-        MenuQR — free QR menus for cafes, dhabas and food trucks.
-      </footer>
+      {isPublicMenu ? null : (
+        <footer className="border-t border-stone-200 py-6 text-center text-xs text-stone-400">
+          MenuQR — free QR menus for cafes, dhabas and food trucks.
+        </footer>
+      )}
     </div>
   );
 }

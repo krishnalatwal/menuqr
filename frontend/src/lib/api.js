@@ -50,5 +50,7 @@ export const apiPost = (path, body, opts) =>
   api(path, { ...opts, method: "POST", body });
 export const apiPut = (path, body, opts) =>
   api(path, { ...opts, method: "PUT", body });
+export const apiPatch = (path, body, opts) =>
+  api(path, { ...opts, method: "PATCH", body });
 export const apiDelete = (path, opts) =>
   api(path, { ...opts, method: "DELETE" });

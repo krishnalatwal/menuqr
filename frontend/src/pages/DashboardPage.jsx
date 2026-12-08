@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { apiDelete, apiGet, apiPost, apiPut, API_BASE } from "../lib/api";
+import { Fragment, useCallback, useEffect, useState } from "react";
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut, API_BASE } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { rupeesToPaise, formatPaise, VEG_LABELS } from "../lib/format";
 import { uploadPhoto } from "../lib/photos";
@@ -62,6 +62,7 @@ function ProfileForm({ initial, onSaved }) {
     address: initial?.address ?? "",
     hours: initial?.hours ?? "",
     phone: initial?.phone ?? "",
+    upi_id: initial?.upi_id ?? "",
   });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -150,6 +151,17 @@ function ProfileForm({ initial, onSaved }) {
             onChange={(e) => set("hours", e.target.value)}
             className={inputClass}
             placeholder="11am – 11pm"
+          />
+        </Field>
+        <Field
+          label="UPI ID (for table orders)"
+          hint="Customers pay you directly via UPI, e.g. yourname@okhdfcbank. Leave blank if you only take cash at the counter."
+        >
+          <input
+            value={form.upi_id}
+            onChange={(e) => set("upi_id", e.target.value)}
+            className={inputClass}
+            placeholder="yourname@okhdfcbank"
           />
         </Field>
       </div>
@@ -341,13 +353,550 @@ function ItemForm({ categoryId, initial, ownerId, onSaved, onCancel }) {
   );
 }
 
+function OrdersIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden="true">
+      <path d="M5 2h14v20l-2.3-1.5L14.4 22l-2.4-1.5L9.6 22l-2.3-1.5L5 22Z" />
+      <path d="M9 7h6M9 11h6M9 15h4" />
+    </svg>
+  );
+}
+
+function ComboIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden="true">
+      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V4H6.5A2.5 2.5 0 0 0 4 6.5v13Z" />
+      <path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5" />
+    </svg>
+  );
+}
+
+const ORDER_STATUS_LABELS = {
+  placed: "Placed",
+  preparing: "Preparing",
+  ready: "Ready",
+  served: "Served",
+  cancelled: "Cancelled",
+};
+
+const STATUS_STYLES = {
+  placed: "bg-amber-100 text-amber-800",
+  preparing: "bg-blue-100 text-blue-800",
+  ready: "bg-green-100 text-green-800",
+  served: "bg-stone-200 text-stone-600",
+  cancelled: "bg-red-100 text-red-700",
+};
+
+function nextStep(order) {
+  if (order.status === "placed") return ["preparing", "Start preparing"];
+  if (order.status === "preparing") return ["ready", "Mark ready"];
+  if (order.status === "ready") return ["served", "Mark served"];
+  return null;
+}
+
+function OrderCard({ order, onAdvance, onVerifyPayment, onCancel, confirmCancel, setConfirmCancel, big }) {
+  const [nextStatus, nextLabel] = nextStep(order) ?? [];
+  return (
+    <div
+      className={`rounded-2xl border bg-white shadow-sm ${
+        big ? "border-2 border-stone-900 p-5 sm:p-6" : "border-stone-200 p-4 sm:p-5"
+      }`}
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <span className={big ? "text-3xl font-black" : "text-lg font-bold"}>
+          #{order.number} · Table {order.table_no}
+        </span>
+        <span
+          className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${STATUS_STYLES[order.status]}`}
+        >
+          {ORDER_STATUS_LABELS[order.status]}
+        </span>
+      </div>
+      <p className="mt-0.5 text-xs text-stone-500">
+        {new Date(order.created_at).toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+        })}
+        {order.customer_name ? ` · ${order.customer_name}` : ""}
+        {order.customer_phone ? ` · ${order.customer_phone}` : ""}
+      </p>
+      <ul className={`mt-3 space-y-1.5 ${big ? "text-base" : "text-sm"}`}>
+        {order.items.map((line) => (
+          <li key={line.id}>
+            <span className="font-semibold">{line.quantity} × </span>
+            {line.name}
+            <span className="float-right font-semibold">
+              {formatPaise(line.price_paise * line.quantity)}
+            </span>
+            {line.note ? (
+              <span className="block text-xs font-medium text-orange-700">
+                Note: {line.note}
+              </span>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      <div
+        className={`mt-3 flex items-baseline justify-between border-t border-stone-100 pt-3 ${
+          big ? "text-lg" : "text-sm"
+        }`}
+      >
+        <span className="font-semibold">Total</span>
+        <span className="font-bold">{formatPaise(order.total_paise)}</span>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+        {order.payment_status === "verified" ? (
+          <span className="rounded-full bg-green-100 px-2 py-0.5 font-bold text-green-800">
+            ✓ Payment verified
+          </span>
+        ) : order.payment_status === "pending_verification" ? (
+          <>
+            <span className="rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-800">
+              Paid by UPI — to verify
+              {order.upi_ref ? ` · ref ${order.upi_ref}` : ""}
+            </span>
+            <button
+              type="button"
+              onClick={() => onVerifyPayment(order.id)}
+              className="rounded-lg bg-green-700 px-2.5 py-1 font-semibold text-white hover:bg-green-800"
+            >
+              Verify payment
+            </button>
+          </>
+        ) : (
+          <span className="rounded-full bg-stone-100 px-2 py-0.5 font-bold text-stone-600">
+            Unpaid — pay at the counter
+          </span>
+        )}
+      </div>
+      {nextLabel && confirmCancel !== order.id ? (
+        <div className="mt-4 flex gap-2">
+          <PrimaryButton
+            onClick={() => onAdvance(order.id, nextStatus)}
+            className={big ? "flex-1 py-3 text-base" : "flex-1"}
+          >
+            {nextLabel}
+          </PrimaryButton>
+          <DangerButton onClick={() => setConfirmCancel(order.id)}>
+            Cancel
+          </DangerButton>
+        </div>
+      ) : null}
+      {confirmCancel === order.id ? (
+        <div className="mt-4 flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm">
+          <span className="flex-1 font-medium text-red-800">
+            Cancel order #{order.number}?
+          </span>
+          <DangerButton onClick={() => onCancel(order.id)} className="px-2.5 py-1 text-xs">
+            Yes, cancel
+          </DangerButton>
+          <GhostButton onClick={() => setConfirmCancel(null)} className="px-2.5 py-1 text-xs">
+            Keep it
+          </GhostButton>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function OrdersSection() {
+  const [orders, setOrders] = useState([]);
+  const [todayOrders, setTodayOrders] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [kitchen, setKitchen] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(null);
+
+  const loadOrders = useCallback(async () => {
+    try {
+      const [active, today] = await Promise.all([
+        apiGet("/api/restaurants/me/orders?status=active", { auth: true }),
+        apiGet("/api/restaurants/me/orders?today=true", { auth: true }),
+      ]);
+      setOrders(active);
+      setTodayOrders(today);
+      setError("");
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadOrders();
+  }, [loadOrders]);
+
+  // Live list — new orders appear without a refresh.
+  useEffect(() => {
+    const timer = setInterval(loadOrders, 5000);
+    return () => clearInterval(timer);
+  }, [loadOrders]);
+
+  async function patchOrder(id, body) {
+    try {
+      await apiPatch(`/api/restaurants/me/orders/${id}`, body, { auth: true });
+      setConfirmCancel(null);
+      loadOrders();
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  if (loading) return <Spinner />;
+
+  const takings = todayOrders
+    .filter((o) => o.status !== "cancelled")
+    .reduce((n, o) => n + o.total_paise, 0);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold">Live orders</h2>
+          <p className="text-sm text-stone-500">
+            New orders appear here automatically — no refresh needed.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setKitchen(false)}
+            className={`rounded-lg px-3 py-2 text-sm font-semibold ${
+              !kitchen
+                ? "bg-green-700 text-white"
+                : "border border-stone-300 bg-white text-stone-700"
+            }`}
+          >
+            List view
+          </button>
+          <button
+            type="button"
+            onClick={() => setKitchen(true)}
+            className={`rounded-lg px-3 py-2 text-sm font-semibold ${
+              kitchen
+                ? "bg-green-700 text-white"
+                : "border border-stone-300 bg-white text-stone-700"
+            }`}
+          >
+            Kitchen tickets
+          </button>
+        </div>
+      </div>
+
+      <ErrorBox message={error} />
+
+      {orders.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-8 text-center">
+          <p className="text-lg font-bold">No live orders right now</p>
+          <p className="mx-auto mt-1 max-w-sm text-sm text-stone-600">
+            When a customer scans a table QR and places an order, it shows up
+            here instantly.
+          </p>
+        </div>
+      ) : kitchen ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          {orders.map((order) => (
+            <OrderCard
+              key={order.id}
+              order={order}
+              big
+              confirmCancel={confirmCancel}
+              setConfirmCancel={setConfirmCancel}
+              onAdvance={(id, status) => patchOrder(id, { status })}
+              onVerifyPayment={(id) =>
+                patchOrder(id, { payment_status: "verified" })
+              }
+              onCancel={(id) => patchOrder(id, { status: "cancelled" })}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {orders.map((order) => (
+            <OrderCard
+              key={order.id}
+              order={order}
+              confirmCancel={confirmCancel}
+              setConfirmCancel={setConfirmCancel}
+              onAdvance={(id, status) => patchOrder(id, { status })}
+              onVerifyPayment={(id) =>
+                patchOrder(id, { payment_status: "verified" })
+              }
+              onCancel={(id) => patchOrder(id, { status: "cancelled" })}
+            />
+          ))}
+        </div>
+      )}
+
+      <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-lg font-bold">Today</h2>
+          <p className="text-sm text-stone-600">
+            Takings today (excl. cancelled):{" "}
+            <strong className="text-stone-900">{formatPaise(takings)}</strong>{" "}
+            · {todayOrders.filter((o) => o.status !== "cancelled").length}{" "}
+            orders
+          </p>
+        </div>
+        {todayOrders.length === 0 ? (
+          <p className="mt-3 text-sm text-stone-600">
+            No orders today yet.
+          </p>
+        ) : (
+          <ul className="mt-4 divide-y divide-stone-100 border-t border-stone-100">
+            {todayOrders.map((order) => (
+              <li
+                key={order.id}
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
+              >
+                <span className="font-bold">#{order.number}</span>
+                <span className="text-stone-600">
+                  Table {order.table_no} ·{" "}
+                  {order.items.map((l) => `${l.quantity}× ${l.name}`).join(", ")}
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${STATUS_STYLES[order.status]}`}
+                >
+                  {ORDER_STATUS_LABELS[order.status]}
+                </span>
+                <span className="ml-auto font-semibold">
+                  {formatPaise(order.total_paise)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function CombosSection() {
+  const [combos, setCombos] = useState([]);
+  const [items, setItems] = useState([]);
+  const [name, setName] = useState("");
+  const [price, setPrice] = useState("");
+  const [selected, setSelected] = useState([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+
+  const loadCombos = useCallback(async () => {
+    try {
+      const [cs, allItems] = await Promise.all([
+        apiGet("/api/restaurants/me/combos", { auth: true }),
+        apiGet("/api/restaurants/me/items", { auth: true }),
+      ]);
+      setCombos(cs);
+      setItems(allItems);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadCombos();
+  }, [loadCombos]);
+
+  function toggleSelect(id) {
+    setSelected((s) =>
+      s.includes(id) ? s.filter((x) => x !== id) : [...s, id].slice(0, 3),
+    );
+  }
+
+  async function createCombo(event) {
+    event.preventDefault();
+    setError("");
+    if (selected.length < 2) {
+      setError("Pick 2 or 3 dishes for the combo.");
+      return;
+    }
+    const price_paise = rupeesToPaise(price);
+    if (price_paise === null || price_paise <= 0) {
+      setError("Enter a valid combo price in rupees, e.g. 299.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiPost(
+        "/api/restaurants/me/combos",
+        { name: name.trim(), item_ids: selected, price_paise },
+        { auth: true },
+      );
+      setName("");
+      setPrice("");
+      setSelected([]);
+      loadCombos();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleCombo(combo) {
+    try {
+      await apiPatch(
+        `/api/restaurants/me/combos/${combo.id}`,
+        { active: !combo.active },
+        { auth: true },
+      );
+      loadCombos();
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  async function deleteCombo(id) {
+    try {
+      await apiDelete(`/api/restaurants/me/combos/${id}`, { auth: true });
+      loadCombos();
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  if (!loaded) return <Spinner />;
+
+  const itemNames = {};
+  for (const item of items) itemNames[item.id] = item.name;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-xl font-bold">Combos</h2>
+        <p className="text-sm text-stone-500">
+          Bundle 2–3 dishes at one fixed price. Combos show up as a card on
+          your public menu.
+        </p>
+      </div>
+
+      <form
+        onSubmit={createCombo}
+        className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6"
+      >
+        <p className="font-bold">Create a combo</p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <Field label="Combo name">
+            <input
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className={inputClass}
+              placeholder="South Indian Combo"
+            />
+          </Field>
+          <Field label="Combo price (₹)">
+            <input
+              required
+              inputMode="decimal"
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+              className={inputClass}
+              placeholder="299"
+            />
+          </Field>
+        </div>
+        <p className="mt-4 text-sm font-medium text-stone-700">
+          Pick 2–3 dishes {selected.length > 0 ? `(${selected.length} selected)` : ""}
+        </p>
+        {items.length === 0 ? (
+          <p className="mt-2 text-sm text-stone-600">
+            Add dishes to your menu first, then bundle them here.
+          </p>
+        ) : (
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            {items.map((item) => {
+              const checked = selected.includes(item.id);
+              const disabled = !checked && selected.length >= 3;
+              return (
+                <label
+                  key={item.id}
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${
+                    disabled ? "cursor-not-allowed opacity-40" : "cursor-pointer"
+                  } ${checked ? "border-green-700 bg-green-50" : "border-stone-200 bg-white"}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={disabled}
+                    onChange={() => toggleSelect(item.id)}
+                    className="h-4 w-4 accent-green-700"
+                  />
+                  <span className="min-w-0 flex-1 truncate font-medium">
+                    {item.name}
+                  </span>
+                  <span className="shrink-0 text-stone-500">
+                    {formatPaise(item.price_paise)}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+        <ErrorBox message={error} />
+        <PrimaryButton type="submit" disabled={busy} className="mt-4">
+          {busy ? "Creating…" : "Create combo"}
+        </PrimaryButton>
+      </form>
+
+      {combos.length === 0 ? (
+        <p className="text-sm text-stone-600">
+          No combos yet — create your first one above.
+        </p>
+      ) : (
+        <div className="space-y-3">
+          {combos.map((combo) => (
+            <div
+              key={combo.id}
+              className="flex flex-wrap items-center gap-3 rounded-2xl border border-stone-200 bg-white p-4 shadow-sm"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="flex flex-wrap items-center gap-2 font-bold">
+                  {combo.name}
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                      combo.active
+                        ? "bg-green-100 text-green-800"
+                        : "bg-stone-200 text-stone-600"
+                    }`}
+                  >
+                    {combo.active ? "Live on menu" : "Paused"}
+                  </span>
+                </p>
+                <p className="mt-0.5 text-sm text-stone-600">
+                  {combo.item_ids
+                    .map((id) => itemNames[id] ?? "Dish")
+                    .join(" + ")}
+                </p>
+              </div>
+              <span className="text-base font-bold">
+                {formatPaise(combo.price_paise)}
+              </span>
+              <GhostButton onClick={() => toggleCombo(combo)}>
+                {combo.active ? "Pause" : "Activate"}
+              </GhostButton>
+              <DangerButton onClick={() => deleteCombo(combo.id)}>
+                Delete
+              </DangerButton>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function DashboardPage() {
   const { user } = useAuth();
   const [restaurant, setRestaurant] = useState(null);
   const [categories, setCategories] = useState([]);
   const [items, setItems] = useState([]);
   const [analytics, setAnalytics] = useState(null);
-  const [tab, setTab] = useState("menu");
+  const [tab, setTab] = useState("orders");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [newCategory, setNewCategory] = useState("");
@@ -355,18 +904,25 @@ export default function DashboardPage() {
   const [editingItem, setEditingItem] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(null);
   const [copied, setCopied] = useState(false);
+  const [specials, setSpecials] = useState({});
+  const [specialFor, setSpecialFor] = useState(null);
+  const [specialPrice, setSpecialPrice] = useState("");
 
   const loadAll = useCallback(async () => {
     setError("");
     try {
       const me = await apiGet("/api/restaurants/me", { auth: true });
       setRestaurant(me);
-      const [cats, allItems] = await Promise.all([
+      const [cats, allItems, todaySpecials] = await Promise.all([
         apiGet("/api/restaurants/me/categories", { auth: true }),
         apiGet("/api/restaurants/me/items", { auth: true }),
+        apiGet("/api/restaurants/me/specials", { auth: true }),
       ]);
       setCategories(cats);
       setItems(allItems);
+      const specialMap = {};
+      for (const s of todaySpecials) specialMap[s.item_id] = s.special_price_paise;
+      setSpecials(specialMap);
     } catch (e) {
       if (e.status === 404) {
         setRestaurant(null);
@@ -465,6 +1021,39 @@ export default function DashboardPage() {
     }
   }
 
+  async function saveSpecial(itemId) {
+    const price_paise = rupeesToPaise(specialPrice);
+    if (price_paise === null || price_paise <= 0) {
+      setError("Enter a valid special price in rupees, e.g. 199.");
+      return;
+    }
+    try {
+      await apiPatch(
+        `/api/restaurants/me/items/${itemId}/special`,
+        { special_price_paise: price_paise },
+        { auth: true },
+      );
+      setSpecialFor(null);
+      setSpecialPrice("");
+      loadAll();
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  async function clearSpecial(itemId) {
+    try {
+      await apiPatch(
+        `/api/restaurants/me/items/${itemId}/special`,
+        { special_price_paise: null },
+        { auth: true },
+      );
+      loadAll();
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
   function copyLink(url) {
     navigator.clipboard?.writeText(url).catch(() => {});
     setCopied(true);
@@ -492,7 +1081,7 @@ export default function DashboardPage() {
           {[
             ["1", "Name it", "Your restaurant and its public link."],
             ["2", "Add dishes", "Categories, photos, prices, veg tags."],
-            ["3", "Print the QR", "One code on every table. Done."],
+            ["3", "Print the QR", "One code on every table — customers scan it and order."],
           ].map(([n, title, text]) => (
             <li
               key={n}
@@ -535,7 +1124,9 @@ export default function DashboardPage() {
   const topDish = analytics?.most_viewed?.[0];
 
   const tabs = [
+    ["orders", "Orders", <OrdersIcon key="orders" />],
     ["menu", "Menu", <ListIcon key="menu" />],
+    ["combos", "Combos", <ComboIcon key="combos" />],
     ["qr", "QR code", <QrIcon key="qr" />],
     ["analytics", "Analytics", <ChartIcon key="analytics" />],
     ["profile", "Profile", <StoreIcon key="profile" />],
@@ -640,6 +1231,10 @@ export default function DashboardPage() {
 
         {/* Content */}
         <div className="min-w-0">
+          {tab === "orders" && <OrdersSection />}
+
+          {tab === "combos" && <CombosSection />}
+
           {tab === "profile" && (
             <div>
               <ProfileForm
@@ -748,8 +1343,8 @@ export default function DashboardPage() {
 
                     <div className="mt-4 divide-y divide-stone-100 border-t border-stone-100">
                       {categoryItems.map((item) => (
+                        <Fragment key={item.id}>
                         <div
-                          key={item.id}
                           className={`flex flex-wrap items-center gap-x-3 gap-y-2 py-3 ${
                             item.in_stock ? "" : "opacity-60"
                           }`}
@@ -781,6 +1376,11 @@ export default function DashboardPage() {
                                   Sold out
                                 </span>
                               ) : null}
+                              {specials[item.id] !== undefined ? (
+                                <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap text-orange-800">
+                                  ★ Special {formatPaise(specials[item.id])} today
+                                </span>
+                              ) : null}
                             </div>
                             <div className="mt-1 flex items-center gap-2 text-xs text-stone-500">
                               <span className="font-semibold text-stone-800">
@@ -810,6 +1410,24 @@ export default function DashboardPage() {
                               ↓
                             </GhostButton>
                             <GhostButton
+                              onClick={() => {
+                                if (specials[item.id] !== undefined) {
+                                  clearSpecial(item.id);
+                                } else {
+                                  setSpecialFor(item.id);
+                                  setSpecialPrice("");
+                                }
+                              }}
+                              className="px-2.5 py-1 text-xs"
+                              title={
+                                specials[item.id] !== undefined
+                                  ? "One tap turns today's special off"
+                                  : "Set today's special price"
+                              }
+                            >
+                              {specials[item.id] !== undefined ? "★ On" : "★ Special"}
+                            </GhostButton>
+                            <GhostButton
                               onClick={() => setEditingItem(item)}
                               className="px-2.5 py-1 text-xs"
                             >
@@ -825,6 +1443,38 @@ export default function DashboardPage() {
                             </DangerButton>
                           </div>
                         </div>
+                        {specialFor === item.id ? (
+                          <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-orange-200 bg-orange-50 px-3 py-2">
+                            <span className="text-sm font-medium">
+                              Today&rsquo;s special price for {item.name}:
+                            </span>
+                            <input
+                              value={specialPrice}
+                              onChange={(e) => setSpecialPrice(e.target.value)}
+                              inputMode="decimal"
+                              placeholder="₹"
+                              aria-label="Special price in rupees"
+                              className="w-24 rounded-md border border-stone-300 bg-white px-2 py-1 text-sm outline-none focus:border-green-700"
+                            />
+                            <PrimaryButton
+                              onClick={() => saveSpecial(item.id)}
+                              className="px-3 py-1 text-xs"
+                            >
+                              Save special
+                            </PrimaryButton>
+                            <GhostButton
+                              onClick={() => setSpecialFor(null)}
+                              className="px-2.5 py-1 text-xs"
+                            >
+                              Cancel
+                            </GhostButton>
+                            <span className="text-xs text-stone-500">
+                              Regular price {formatPaise(item.price_paise)} —
+                              special is for today only.
+                            </span>
+                          </div>
+                        ) : null}
+                        </Fragment>
                       ))}
                     </div>
 
@@ -906,7 +1556,7 @@ export default function DashboardPage() {
                   {[
                     ["Download the PNG", "One file, print as many copies as you need — it never expires."],
                     ["Print it big enough", "A5 or larger works well. One QR per table, at eye level where customers sit."],
-                    ["That's the whole setup", "Customers scan it and your live menu opens. Change a price later and every table sees it — no reprinting."],
+                    ["That's the whole setup", "Customers scan it and your live menu opens — and they can order from the table. Change a price later and every table sees it — no reprinting."],
                   ].map(([title, text], i) => (
                     <li key={title} className="flex gap-3">
                       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-green-100 text-xs font-bold text-green-800">
@@ -924,6 +1574,12 @@ export default function DashboardPage() {
                 <p className="mt-6 rounded-lg bg-stone-50 px-4 py-3 text-xs leading-relaxed text-stone-500">
                   Tip: if a table&rsquo;s QR gets torn or stained, just print
                   the same file again — the code never changes.
+                </p>
+                <p className="mt-3 rounded-lg bg-green-50 px-4 py-3 text-xs leading-relaxed text-stone-600">
+                  Table numbers: customers type their table number when they
+                  order. For a table-specific link, add{" "}
+                  <code className="font-semibold text-green-800">?t=4</code>{" "}
+                  to your menu URL — the table number is filled in for them.
                 </p>
               </div>
             </div>

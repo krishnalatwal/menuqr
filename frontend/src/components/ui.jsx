@@ -1,3 +1,38 @@
+// Fixed decorative QR-style mark (same motif as the sign-in brand panel).
+const QR_CELLS = [
+  1, 1, 1, 0, 1, 0, 1,
+  1, 0, 1, 0, 0, 1, 1,
+  1, 1, 1, 1, 0, 1, 0,
+  0, 0, 1, 0, 1, 0, 1,
+  1, 0, 1, 1, 1, 0, 0,
+  0, 1, 0, 1, 0, 1, 1,
+  1, 1, 0, 0, 1, 1, 1,
+];
+
+export function QrMark({ dark = false, className = "" }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={`grid w-24 grid-cols-7 gap-[3px] ${className}`}
+    >
+      {QR_CELLS.map((filled, i) => (
+        <span
+          key={i}
+          className={`aspect-square rounded-[2px] ${
+            filled
+              ? dark
+                ? "bg-green-800"
+                : "bg-white"
+              : dark
+                ? "bg-green-800/15"
+                : "bg-white/15"
+          }`}
+        />
+      ))}
+    </div>
+  );
+}
+
 export function Spinner() {
   return (
     <div className="flex items-center justify-center py-16">

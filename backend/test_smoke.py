@@ -210,6 +210,368 @@ def main():
                 assert body["most_viewed"][0]["name"] == "Paneer Tikka"
                 assert body["most_viewed"][0]["views"] == 1
 
+            # ---- Phase 2: ordering + UPI + combos + specials ----
+            def t_phase2_setup():
+                # UPI ID on the restaurant + two more dishes for combos.
+                r = client.put(
+                    "/api/restaurants/me",
+                    json={
+                        "name": "Masala House",
+                        "address": "12 MG Road",
+                        "hours": "11am – 11pm",
+                        "phone": "9876543210",
+                        "upi_id": "masalahouse@okhdfcbank",
+                    },
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["upi_id"] == "masalahouse@okhdfcbank", r.json()
+                assert r.json()["slug"] == "masala-house", r.json()
+                for name, price in [("Masala Dosa", 12000), ("Filter Coffee", 4000)]:
+                    r = client.post(
+                        "/api/restaurants/me/items",
+                        json={
+                            "category_id": state["cat1"],
+                            "name": name,
+                            "price_paise": price,
+                            "veg": "veg",
+                        },
+                    )
+                    assert r.status_code == 201, r.text
+                    state["item2" if name == "Masala Dosa" else "item3"] = r.json()["id"]
+
+            def t_create_combo():
+                r = client.post(
+                    "/api/restaurants/me/combos",
+                    json={
+                        "name": "South Indian Combo",
+                        "item_ids": [state["item1"], state["item2"]],
+                        "price_paise": 29900,
+                    },
+                )
+                assert r.status_code == 201, r.text
+                body = r.json()
+                assert body["name"] == "South Indian Combo"
+                assert body["price_paise"] == 29900
+                assert body["active"] is True
+                state["combo1"] = body["id"]
+
+            def t_create_combo_validation():
+                r = client.post(
+                    "/api/restaurants/me/combos",
+                    json={
+                        "name": "Too Small",
+                        "item_ids": [state["item1"]],
+                        "price_paise": 100,
+                    },
+                )
+                assert r.status_code == 422, r.status_code
+                r = client.post(
+                    "/api/restaurants/me/combos",
+                    json={
+                        "name": "Ghost Combo",
+                        "item_ids": [
+                            state["item1"],
+                            "33333333-3333-3333-3333-333333333333",
+                        ],
+                        "price_paise": 100,
+                    },
+                )
+                assert r.status_code == 400, r.status_code
+
+            def t_set_special():
+                r = client.patch(
+                    f"/api/restaurants/me/items/{state['item2']}/special",
+                    json={"special_price_paise": 9900},
+                )
+                assert r.status_code == 200, r.text
+                body = r.json()
+                assert body["special_price_paise"] == 9900
+                assert body["active"] is True
+                state["special_item2"] = body
+
+            def t_public_menu_phase2():
+                r = client.get(f"/api/r/{state['slug']}")
+                assert r.status_code == 200, r.text
+                body = r.json()
+                assert len(body["combos"]) == 1, body["combos"]
+                assert body["combos"][0]["name"] == "South Indian Combo"
+                assert len(body["specials"]) == 1, body["specials"]
+                assert body["specials"][0]["item_id"] == state["item2"]
+                assert body["specials"][0]["special_price_paise"] == 9900
+
+            def t_create_order_server_pricing():
+                # Paneer Tikka 24900 x2 + Masala Dosa at its SPECIAL price
+                # 9900 x1 = 59700. The client sends no total — the server
+                # prices it from the DB.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 4,
+                        "customer_name": "Test Customer",
+                        "items": [
+                            {"item_id": state["item1"], "quantity": 2},
+                            {
+                                "item_id": state["item2"],
+                                "quantity": 1,
+                                "note": "Less spicy",
+                            },
+                        ],
+                    },
+                )
+                assert r.status_code == 201, r.text
+                body = r.json()
+                assert body["total_paise"] == 59700, body
+                assert body["status"] == "placed"
+                assert body["payment_status"] == "unpaid"
+                assert body["number"] == 1, body
+                assert body["table_no"] == 4
+                assert len(body["items"]) == 2
+                assert body["items"][1]["note"] == "Less spicy"
+                assert body["items"][1]["price_paise"] == 9900, body
+                assert body["upi_pay_link"] is not None, body
+                assert body["upi_pay_link"].startswith(
+                    "upi://pay?pa=masalahouse%40okhdfcbank"
+                ), body["upi_pay_link"]
+                assert "am=597" in body["upi_pay_link"], body["upi_pay_link"]
+                state["order1"] = body["id"]
+
+            def t_create_order_combo():
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 7,
+                        "items": [{"combo_id": state["combo1"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 201, r.text
+                body = r.json()
+                assert body["total_paise"] == 29900, body
+                assert body["number"] == 2, body
+                assert body["items"][0]["name"] == "South Indian Combo"
+                assert body["items"][0]["combo_id"] == state["combo1"]
+                state["order2"] = body["id"]
+
+            def t_create_order_errors():
+                # Unknown dish.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 1,
+                        "items": [
+                            {
+                                "item_id": "33333333-3333-3333-3333-333333333333",
+                                "quantity": 1,
+                            }
+                        ],
+                    },
+                )
+                assert r.status_code == 400, r.status_code
+                # Both item and combo on one line.
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 1,
+                        "items": [
+                            {
+                                "item_id": state["item1"],
+                                "combo_id": state["combo1"],
+                                "quantity": 1,
+                            }
+                        ],
+                    },
+                )
+                assert r.status_code == 400, r.status_code
+                # Unknown restaurant slug.
+                r = client.post(
+                    "/api/r/no-such-menu/orders",
+                    json={
+                        "table_no": 1,
+                        "items": [{"item_id": state["item1"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 404, r.status_code
+                # Sold-out dish is rejected, then put back in stock.
+                r = client.put(
+                    f"/api/restaurants/me/items/{state['item3']}",
+                    json={"in_stock": False},
+                )
+                assert r.status_code == 200, r.text
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 1,
+                        "items": [{"item_id": state["item3"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 400, r.status_code
+                r = client.put(
+                    f"/api/restaurants/me/items/{state['item3']}",
+                    json={"in_stock": True},
+                )
+                assert r.status_code == 200, r.text
+
+            def t_get_order_public():
+                r = client.get(f"/api/r/{state['slug']}/orders/{state['order1']}")
+                assert r.status_code == 200, r.text
+                assert r.json()["total_paise"] == 59700
+                r = client.get(
+                    f"/api/r/no-such-menu/orders/{state['order1']}"
+                )
+                assert r.status_code == 404, r.status_code
+                r = client.get(
+                    f"/api/r/{state['slug']}/orders/33333333-3333-3333-3333-333333333333"
+                )
+                assert r.status_code == 404, r.status_code
+
+            def t_upi_ref_and_qr():
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders/{state['order1']}/upi-ref",
+                    json={"upi_ref": "UPI123456789"},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["payment_status"] == "pending_verification"
+                assert r.json()["upi_ref"] == "UPI123456789"
+                r = client.get(
+                    f"/api/r/{state['slug']}/orders/{state['order1']}/upi-qr"
+                )
+                assert r.status_code == 200, r.status_code
+                assert r.headers["content-type"].startswith("image/png")
+                assert r.content[:8] == b"\x89PNG\r\n\x1a\n"
+                assert len(r.content) > 500
+
+            def t_owner_list_orders():
+                r = client.get("/api/restaurants/me/orders")
+                assert r.status_code == 200, r.text
+                body = r.json()
+                assert len(body) == 2, body
+                assert body[0]["number"] == 2, body  # newest first
+                r = client.get(
+                    "/api/restaurants/me/orders", params={"status": "active"}
+                )
+                assert len(r.json()) == 2
+                r = client.get(
+                    "/api/restaurants/me/orders", params={"status": "served"}
+                )
+                assert len(r.json()) == 0
+                r = client.get(
+                    "/api/restaurants/me/orders", params={"today": "true"}
+                )
+                assert len(r.json()) == 2
+
+            def t_owner_patch_order():
+                r = client.patch(
+                    f"/api/restaurants/me/orders/{state['order1']}",
+                    json={"status": "preparing"},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["status"] == "preparing"
+                r = client.patch(
+                    f"/api/restaurants/me/orders/{state['order1']}",
+                    json={"status": "ready", "payment_status": "verified"},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["status"] == "ready"
+                assert r.json()["payment_status"] == "verified"
+                r = client.patch(
+                    f"/api/restaurants/me/orders/{state['order1']}",
+                    json={"status": "flying"},
+                )
+                assert r.status_code == 422, r.status_code
+                # A different owner cannot touch this order.
+                app.dependency_overrides[get_current_user_id] = lambda: OTHER_ID
+                try:
+                    r = client.patch(
+                        f"/api/restaurants/me/orders/{state['order1']}",
+                        json={"status": "served"},
+                    )
+                    assert r.status_code == 404, r.status_code
+                    r = client.get("/api/restaurants/me/orders")
+                    assert r.status_code == 404, r.status_code
+                finally:
+                    app.dependency_overrides[get_current_user_id] = lambda: OWNER_ID
+
+            def t_cancel_reopen_rejected():
+                r = client.patch(
+                    f"/api/restaurants/me/orders/{state['order2']}",
+                    json={"status": "cancelled"},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["status"] == "cancelled"
+                r = client.patch(
+                    f"/api/restaurants/me/orders/{state['order2']}",
+                    json={"status": "placed"},
+                )
+                assert r.status_code == 400, r.status_code
+
+            def t_clear_special():
+                r = client.patch(
+                    f"/api/restaurants/me/items/{state['item2']}/special",
+                    json={"special_price_paise": None},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["active"] is False
+                r = client.get(f"/api/r/{state['slug']}")
+                assert r.json()["specials"] == [], r.json()["specials"]
+
+            def t_deactivate_combo():
+                r = client.patch(
+                    f"/api/restaurants/me/combos/{state['combo1']}",
+                    json={"active": False},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["active"] is False
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 2,
+                        "items": [{"combo_id": state["combo1"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 400, r.status_code
+                r = client.get(f"/api/r/{state['slug']}")
+                assert r.json()["combos"] == [], r.json()["combos"]
+
+            def t_upi_qr_without_upi_id():
+                # Clear the UPI ID, place an order, UPI QR must 404; then
+                # restore the UPI ID.
+                r = client.put(
+                    "/api/restaurants/me",
+                    json={
+                        "name": "Masala House",
+                        "address": "12 MG Road",
+                        "hours": "11am – 11pm",
+                        "phone": "9876543210",
+                        "upi_id": "",
+                    },
+                )
+                assert r.status_code == 200, r.text
+                r = client.post(
+                    f"/api/r/{state['slug']}/orders",
+                    json={
+                        "table_no": 9,
+                        "items": [{"item_id": state["item3"], "quantity": 1}],
+                    },
+                )
+                assert r.status_code == 201, r.text
+                order3 = r.json()["id"]
+                assert r.json()["upi_pay_link"] is None
+                r = client.get(
+                    f"/api/r/{state['slug']}/orders/{order3}/upi-qr"
+                )
+                assert r.status_code == 404, r.status_code
+                r = client.put(
+                    "/api/restaurants/me",
+                    json={
+                        "name": "Masala House",
+                        "address": "12 MG Road",
+                        "hours": "11am – 11pm",
+                        "phone": "9876543210",
+                        "upi_id": "masalahouse@okhdfcbank",
+                    },
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["upi_id"] == "masalahouse@okhdfcbank"
+
             def t_update_item():
                 r = client.put(
                     f"/api/restaurants/me/items/{state['item1']}",
@@ -245,6 +607,22 @@ def main():
                 ("log views (+400 bad item)", t_log_views),
                 ("qr returns PNG", t_qr_png),
                 ("analytics", t_analytics),
+                ("phase2 setup (upi id + dishes)", t_phase2_setup),
+                ("phase2 create combo", t_create_combo),
+                ("phase2 combo validation", t_create_combo_validation),
+                ("phase2 set special", t_set_special),
+                ("phase2 public menu combos+specials", t_public_menu_phase2),
+                ("phase2 create order server pricing", t_create_order_server_pricing),
+                ("phase2 create order with combo", t_create_order_combo),
+                ("phase2 create order errors", t_create_order_errors),
+                ("phase2 get order public", t_get_order_public),
+                ("phase2 upi ref + upi qr", t_upi_ref_and_qr),
+                ("phase2 owner list orders", t_owner_list_orders),
+                ("phase2 owner patch order", t_owner_patch_order),
+                ("phase2 cancel cannot reopen", t_cancel_reopen_rejected),
+                ("phase2 clear special", t_clear_special),
+                ("phase2 deactivate combo", t_deactivate_combo),
+                ("phase2 upi qr without upi id", t_upi_qr_without_upi_id),
                 ("update item", t_update_item),
                 ("move category up", t_move_category),
                 ("delete item + category", t_delete_item_and_category),

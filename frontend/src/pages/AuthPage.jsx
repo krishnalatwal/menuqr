@@ -7,6 +7,7 @@ import {
   GhostButton,
   inputClass,
   PrimaryButton,
+  QrMark,
 } from "../components/ui";
 
 const BRAND_POINTS = [
@@ -14,35 +15,6 @@ const BRAND_POINTS = [
   "One QR code for every table",
   "Change prices live — no reprinting",
 ];
-
-// Fixed decorative QR-style mark for the brand panel.
-const QR_CELLS = [
-  1, 1, 1, 0, 1, 0, 1,
-  1, 0, 1, 0, 0, 1, 1,
-  1, 1, 1, 1, 0, 1, 0,
-  0, 0, 1, 0, 1, 0, 1,
-  1, 0, 1, 1, 1, 0, 0,
-  0, 1, 0, 1, 0, 1, 1,
-  1, 1, 0, 0, 1, 1, 1,
-];
-
-function QrMark() {
-  return (
-    <div
-      aria-hidden="true"
-      className="grid w-24 grid-cols-7 gap-[3px] opacity-70"
-    >
-      {QR_CELLS.map((filled, i) => (
-        <span
-          key={i}
-          className={`aspect-square rounded-[2px] ${
-            filled ? "bg-white" : "bg-white/15"
-          }`}
-        />
-      ))}
-    </div>
-  );
-}
 
 function EyeIcon({ off }) {
   return (
@@ -111,7 +83,7 @@ function BrandPanel() {
         <p className="max-w-[180px] text-xs leading-relaxed text-green-200">
           Free forever. No card, no watermark, no monthly fee.
         </p>
-        <QrMark />
+        <QrMark className="opacity-70" />
       </div>
     </div>
   );
