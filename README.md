@@ -9,10 +9,10 @@ work (veg tags, spice levels, prices in rupees).
 This is the restaurant-owner side of food: Crave is the customer's ordering
 app, MenuQR is the restaurant's tool.
 
-## What it does (Phase 1)
+## What it does
 
-- Owner sign-up / login with Supabase Auth (email + password); one owner,
-  one restaurant
+### Phase 1 — the menu
+- Owner sign-up / login with Supabase Auth (email + password)
 - Restaurant profile: name, logo, address, hours, phone, and a unique slug —
   the public menu lives at `/r/{slug}`
 - Menu builder: categories and dishes with photos, descriptions, prices,
@@ -25,8 +25,40 @@ app, MenuQR is the restaurant's tool.
 - Light analytics: views per day (last 14 days) and most-viewed dishes
 - Landing page explaining the product
 
-Phase 2 (later): order from the table + UPI payment, WhatsApp ordering,
-daily specials, multiple outlets, Hindi/English menus.
+### Phase 2 — order from the table
+- Customers build a cart from the public menu, enter their table number,
+  and place an order — the server re-prices everything, client totals are
+  never trusted
+- UPI payment: a real UPI QR + pay link (owner's UPI ID, no gateway, no
+  fees), optional UPI reference, "pay at the counter" fallback
+- Live order tracker for the customer (polls every 5s, survives refresh)
+- Owner Orders tab: live list, status flow Placed → Preparing → Ready →
+  Served, payment verification, kitchen ticket view, today's history +
+  takings
+- Combos (2–3 dishes at one fixed price) and today's specials (struck-through
+  original price)
+
+### Phase 3 — run it for real
+- **Multiple outlets:** one owner can run several restaurants from one
+  login; the dashboard switches between them (each outlet has its own menu,
+  orders, QR and UPI ID)
+- **Kitchen staff:** the owner adds staff with a short numeric PIN (stored
+  hashed). Staff sign in at `/kitchen` with the outlet slug + name + PIN
+  and see only the live ticket board — big readable tickets, auto-refresh,
+  new-order highlight, advance Placed → Preparing → Ready. Serving and
+  payment verification stay with the owner
+- **WhatsApp order alerts:** free `wa.me` link only — when a new order
+  arrives the dashboard offers "Send WhatsApp alert", which opens WhatsApp
+  with the order summary prefilled for the owner's number (set in Profile).
+  Nothing is sent automatically; there is no paid WhatsApp API
+- **Hindi/English menus:** the owner writes a Hindi name/description once
+  per dish (and per category) in the dashboard; customers toggle EN / हिन्दी
+  on the public menu
+- **Analytics v2:** best sellers by day, revenue by day, and peak hours —
+  built from the orders table, per outlet
+
+Out of scope on purpose: full WhatsApp ordering, card/gateway payments,
+delivery/rider tracking, loyalty points, GST invoicing.
 
 ## Stack — all free, no card
 

@@ -6,6 +6,7 @@ import { AuthProvider, useAuth } from "./lib/auth.jsx";
 import AuthPage from "./pages/AuthPage.jsx";
 import DashboardPage from "./pages/DashboardPage.jsx";
 import Home from "./pages/Home.jsx";
+import KitchenBoardPage from "./pages/KitchenBoardPage.jsx";
 import PublicMenuPage from "./pages/PublicMenuPage.jsx";
 import { Spinner } from "./components/ui.jsx";
 import "./index.css";
@@ -37,6 +38,7 @@ ReactDOM.createRoot(document.getElementById("root")).render(
             <Route path="/login" element={<AuthPage mode="login" />} />
             <Route path="/signup" element={<AuthPage mode="signup" />} />
             <Route path="/r/:slug" element={<PublicMenuPage />} />
+            <Route path="/kitchen" element={<KitchenBoardPage />} />
             <Route
               path="/dashboard"
               element={

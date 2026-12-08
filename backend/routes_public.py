@@ -136,7 +136,7 @@ def get_public_menu(slug: str, db: Session = Depends(get_db)):
             )
         )
     return schemas.PublicMenuOut(
-        restaurant=schemas.RestaurantOut.model_validate(restaurant),
+        restaurant=schemas.RestaurantPublicOut.model_validate(restaurant),
         categories=out_categories,
         combos=[
             schemas.ComboOut.model_validate(c)
@@ -165,7 +165,34 @@ def get_public_menu(slug: str, db: Session = Depends(get_db)):
             )
             .all()
         ],
+        translations=[
+            schemas.TranslationOut.model_validate(t)
+            for t in _restaurant_translations(db, restaurant.id)
+        ],
     )
+
+
+def _restaurant_translations(
+    db: Session, restaurant_id
+) -> list[models.MenuTranslation]:
+    """Every translation on one outlet's menu (dish + category rows)."""
+    item_trans = (
+        db.query(models.MenuTranslation)
+        .join(models.Item, models.MenuTranslation.item_id == models.Item.id)
+        .join(models.Category, models.Item.category_id == models.Category.id)
+        .filter(models.Category.restaurant_id == restaurant_id)
+        .all()
+    )
+    cat_trans = (
+        db.query(models.MenuTranslation)
+        .join(
+            models.Category,
+            models.MenuTranslation.category_id == models.Category.id,
+        )
+        .filter(models.Category.restaurant_id == restaurant_id)
+        .all()
+    )
+    return item_trans + cat_trans
 
 
 @router.post("/r/{slug}/view")

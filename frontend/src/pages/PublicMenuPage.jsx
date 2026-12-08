@@ -98,6 +98,7 @@ export default function PublicMenuPage() {
   const [vegOnly, setVegOnly] = useState(false);
   const [activeCategory, setActiveCategory] = useState(null);
   const [expandedItem, setExpandedItem] = useState(null);
+  const [lang, setLang] = useState("en");
   const loggedItems = useRef(new Set());
 
   // --- ordering state ---
@@ -154,6 +155,19 @@ export default function PublicMenuPage() {
     return () => clearInterval(timer);
   }, [order, payDone, slug]);
 
+  // Hindi translations for the EN/HI toggle, keyed by item / category id.
+  const translations = useMemo(() => {
+    const item = {};
+    const cat = {};
+    for (const t of menu?.translations ?? []) {
+      if (t.item_id) item[t.item_id] = t;
+      if (t.category_id) cat[t.category_id] = t;
+    }
+    return { item, cat };
+  }, [menu]);
+
+  const hasTranslations = (menu?.translations ?? []).length > 0;
+
   const visibleCategories = useMemo(() => {
     if (!menu) return [];
     const q = query.trim().toLowerCase();
@@ -163,14 +177,45 @@ export default function PublicMenuPage() {
         items: category.items.filter((item) => {
           if (vegOnly && item.veg !== "veg") return false;
           if (!q) return true;
-          return (
-            item.name.toLowerCase().includes(q) ||
-            (item.description || "").toLowerCase().includes(q)
-          );
+          // Search matches English and Hindi names/descriptions alike.
+          const hi = translations.item[item.id];
+          const hay = [
+            item.name,
+            item.description || "",
+            hi?.name ?? "",
+            hi?.description ?? "",
+          ]
+            .join(" ")
+            .toLowerCase();
+          return hay.includes(q);
         }),
       }))
       .filter((category) => category.items.length > 0);
-  }, [menu, query, vegOnly]);
+  }, [menu, query, vegOnly, translations]);
+
+  function displayName(item) {
+    if (lang === "hi") {
+      const t = translations.item[item.id];
+      if (t?.name) return t.name;
+    }
+    return item.name;
+  }
+
+  function displayDescription(item) {
+    if (lang === "hi") {
+      const t = translations.item[item.id];
+      if (t?.description) return t.description;
+    }
+    return item.description;
+  }
+
+  function displayCategoryName(category) {
+    if (lang === "hi") {
+      const t = translations.cat[category.id];
+      if (t?.name) return t.name;
+    }
+    return category.name;
+  }
 
   // Today's specials, keyed by item id.
   const specialPrices = useMemo(() => {
@@ -229,7 +274,8 @@ export default function PublicMenuPage() {
     addLine(`item:${item.id}`, {
       kind: "item",
       id: item.id,
-      name: item.name,
+      // The kitchen sees the name the customer saw (Hindi when toggled).
+      name: displayName(item),
       price_paise: effectivePrice(item),
       veg: item.veg,
       note: "",
@@ -592,6 +638,30 @@ export default function PublicMenuPage() {
               <VegMark veg="veg" size="sm" />
               Veg only
             </button>
+            {hasTranslations ? (
+              <span
+                className="flex shrink-0 items-center rounded-full border border-stone-300 bg-white p-0.5 text-xs font-semibold"
+                role="group"
+                aria-label="Menu language"
+              >
+                <button
+                  type="button"
+                  onClick={() => setLang("en")}
+                  aria-pressed={lang === "en"}
+                  className={`rounded-full px-3 py-1 ${lang === "en" ? "bg-green-700 text-white" : "text-stone-700"}`}
+                >
+                  English
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLang("hi")}
+                  aria-pressed={lang === "hi"}
+                  className={`rounded-full px-3 py-1 ${lang === "hi" ? "bg-green-700 text-white" : "text-stone-700"}`}
+                >
+                  हिन्दी
+                </button>
+              </span>
+            ) : null}
             {menu.categories.map((category) => (
               <button
                 key={category.id}
@@ -608,7 +678,7 @@ export default function PublicMenuPage() {
                     : "border border-stone-300 bg-white text-stone-700"
                 }`}
               >
-                {category.name}
+                {displayCategoryName(category)}
               </button>
             ))}
           </div>
@@ -687,7 +757,7 @@ export default function PublicMenuPage() {
             className="scroll-mt-36 pt-8"
           >
             <div className="flex items-baseline gap-2">
-              <h2 className="text-2xl font-bold">{category.name}</h2>
+              <h2 className="text-2xl font-bold">{displayCategoryName(category)}</h2>
               <span className="text-sm text-stone-400">
                 {category.items.length}{" "}
                 {category.items.length === 1 ? "dish" : "dishes"}
@@ -731,7 +801,7 @@ export default function PublicMenuPage() {
                         <span className="flex flex-wrap items-center gap-2">
                           <VegMark veg={item.veg} />
                           <span className="text-base font-semibold">
-                            {item.name}
+                            {displayName(item)}
                           </span>
                           {item.bestseller ? (
                             <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
@@ -744,13 +814,13 @@ export default function PublicMenuPage() {
                             </span>
                           ) : null}
                         </span>
-                        {item.description ? (
+                        {displayDescription(item) ? (
                           <span
                             className={`mt-1 block text-sm leading-relaxed text-stone-600 ${
                               expanded ? "" : "line-clamp-2"
                             }`}
                           >
-                            {item.description}
+                            {displayDescription(item)}
                           </span>
                         ) : null}
                         <span className="mt-1.5 flex items-center gap-2 text-xs text-stone-500">

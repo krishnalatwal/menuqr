@@ -128,6 +128,47 @@ create table if not exists public.specials (
   date text not null default ''
 );
 
+-- ------------------------------------------------------ Phase 3: run it real
+-- `whatsapp_number` on restaurants: the owner's WhatsApp number for free
+-- wa.me new-order alerts. Owner-only (never returned on the public menu).
+alter table public.restaurants
+  add column if not exists whatsapp_number text not null default '';
+
+-- Kitchen staff: a name + a salted PIN hash per outlet. Staff are NOT
+-- Supabase Auth users; the backend checks the PIN and issues a short-lived
+-- signed token that only opens the ticket-board endpoints.
+create table if not exists public.staff (
+  id uuid primary key default gen_random_uuid(),
+  restaurant_id uuid not null references public.restaurants (id) on delete cascade,
+  name text not null,
+  role text not null default 'kitchen' check (role in ('kitchen')),
+  pin_hash text not null default '',
+  pin_salt text not null default '',
+  created_at timestamptz not null default now(),
+  unique (restaurant_id, name)
+);
+create index if not exists idx_staff_restaurant
+  on public.staff (restaurant_id);
+
+-- Hindi (or other language) names/descriptions for dishes and categories.
+-- Exactly one of item_id / category_id is set. One row per target + lang.
+create table if not exists public.menu_translations (
+  id uuid primary key default gen_random_uuid(),
+  item_id uuid references public.items (id) on delete cascade,
+  category_id uuid references public.categories (id) on delete cascade,
+  lang text not null default 'hi',
+  name text not null default '',
+  description text not null default '',
+  created_at timestamptz not null default now(),
+  check (num_nonnulls(item_id, category_id) = 1),
+  unique (item_id, lang),
+  unique (category_id, lang)
+);
+create index if not exists idx_translations_item
+  on public.menu_translations (item_id);
+create index if not exists idx_translations_category
+  on public.menu_translations (category_id);
+
 -- ---------------------------------------------------------------------- RLS
 
 alter table public.restaurants enable row level security;
@@ -138,6 +179,8 @@ alter table public.orders enable row level security;
 alter table public.order_items enable row level security;
 alter table public.combos enable row level security;
 alter table public.specials enable row level security;
+alter table public.staff enable row level security;
+alter table public.menu_translations enable row level security;
 
 -- restaurants: the owner has full access to their own row; anyone (even
 -- logged-out visitors) may read restaurants so the public menu works.
@@ -257,6 +300,41 @@ create policy "owner full access" on public.specials
 
 drop policy if exists "public read" on public.specials;
 create policy "public read" on public.specials
+  for select to anon, authenticated using (true);
+
+-- staff: owner-only (kitchen staff never touch Supabase directly; the
+-- backend checks the PIN and issues its own short-lived token).
+drop policy if exists "owner full access" on public.staff;
+create policy "owner full access" on public.staff
+  for all to authenticated using (
+    exists (
+      select 1 from public.restaurants r
+      where r.id = staff.restaurant_id and r.owner_id = auth.uid()
+    )
+  );
+
+-- menu_translations: owner access (through item/category -> restaurant);
+-- public read (the Hindi menu is shown on the public menu).
+drop policy if exists "owner full access" on public.menu_translations;
+create policy "owner full access" on public.menu_translations
+  for all to authenticated using (
+    exists (
+      select 1
+      from public.items i
+      join public.categories c on c.id = i.category_id
+      join public.restaurants r on r.id = c.restaurant_id
+      where i.id = menu_translations.item_id and r.owner_id = auth.uid()
+    )
+    or exists (
+      select 1
+      from public.categories c
+      join public.restaurants r on r.id = c.restaurant_id
+      where c.id = menu_translations.category_id and r.owner_id = auth.uid()
+    )
+  );
+
+drop policy if exists "public read" on public.menu_translations;
+create policy "public read" on public.menu_translations
   for select to anon, authenticated using (true);
 
 -- ------------------------------------------------------- photo storage

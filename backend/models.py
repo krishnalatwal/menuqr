@@ -51,6 +51,9 @@ class Restaurant(Base):
     # directly via UPI — no gateway, no commission. Shown on the public menu
     # so the customer can pay; empty means "pay at the counter".
     upi_id = Column(String, default="")
+    # WhatsApp number (digits, e.g. 919876543210) the owner wants new-order
+    # alerts sent to via a free wa.me link. Empty means no alerts.
+    whatsapp_number = Column(String, default="")
     created_at = Column(UTCDateTime(), server_default=func.now())
 
     categories = relationship(
@@ -250,5 +253,66 @@ class Special(Base):
     __table_args__ = (
         CheckConstraint(
             "special_price_paise >= 0", name="ck_specials_price"
+        ),
+    )
+
+
+# ------------------------------------------------------------------ Phase 3
+
+class Staff(Base):
+    """Kitchen staff for one outlet. The owner creates them with a short
+    numeric PIN (stored as a PBKDF2 hash — never plaintext). Staff log in
+    with the outlet slug + their name + PIN and get a short-lived signed
+    session token that only opens the kitchen ticket board: they can advance
+    an order placed → preparing → ready, nothing else.
+    """
+
+    __tablename__ = "staff"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    restaurant_id = Column(
+        Uuid, ForeignKey("restaurants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name = Column(String, nullable=False)
+    role = Column(String, nullable=False, default="kitchen")
+    pin_hash = Column(String, nullable=False)
+    pin_salt = Column(String, nullable=False)
+    created_at = Column(UTCDateTime(), server_default=func.now())
+
+    restaurant = relationship("Restaurant", back_populates="staff")
+
+
+# Back-reference from Restaurant (defined after Staff so the name exists).
+Restaurant.staff = relationship(
+    "Staff", back_populates="restaurant", cascade="all, delete-orphan"
+)
+
+
+class MenuTranslation(Base):
+    """A dish or category name in another language (``lang`` is a two-letter
+    code, e.g. ``hi`` for Hindi). Exactly one of ``item_id`` /
+    ``category_id`` is set. The public menu shows the translation when the
+    customer picks that language, falling back to the English name.
+    """
+
+    __tablename__ = "menu_translations"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    item_id = Column(
+        Uuid, ForeignKey("items.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    category_id = Column(
+        Uuid, ForeignKey("categories.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    lang = Column(String, nullable=False, default="hi")
+    name = Column(String, nullable=False, default="")
+    description = Column(Text, default="")
+    created_at = Column(UTCDateTime(), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "(item_id IS NOT NULL AND category_id IS NULL)"
+            " OR (item_id IS NULL AND category_id IS NOT NULL)",
+            name="ck_translation_one_target",
         ),
     )

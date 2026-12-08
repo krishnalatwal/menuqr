@@ -34,8 +34,10 @@ export default function App() {
   }
 
   // The public menu has its own "Menu powered by MenuQR" credit, so the
-  // app footer would repeat it — hide it on /r/* routes.
-  const isPublicMenu = location.pathname.startsWith("/r/");
+  // app footer would repeat it — hide it on /r/* routes. The kitchen
+  // board is a full-screen display, so it hides the footer too.
+  const isPublicMenu =
+    location.pathname.startsWith("/r/") || location.pathname === "/kitchen";
 
   return (
     <div className="min-h-screen">

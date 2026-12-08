@@ -553,10 +553,10 @@ def main():
                     },
                 )
                 assert r.status_code == 201, r.text
-                order3 = r.json()["id"]
+                state["order3"] = r.json()["id"]
                 assert r.json()["upi_pay_link"] is None
                 r = client.get(
-                    f"/api/r/{state['slug']}/orders/{order3}/upi-qr"
+                    f"/api/r/{state['slug']}/orders/{state['order3']}/upi-qr"
                 )
                 assert r.status_code == 404, r.status_code
                 r = client.put(
@@ -571,6 +571,409 @@ def main():
                 )
                 assert r.status_code == 200, r.text
                 assert r.json()["upi_id"] == "masalahouse@okhdfcbank"
+
+            def t_phase3_outlets():
+                # Second outlet under the same owner.
+                r = client.post(
+                    "/api/restaurants/me/outlets",
+                    json={
+                        "name": "Masala House — Andheri",
+                        "slug": "masala-house-andheri",
+                        "address": "Andheri West",
+                        "phone": "9876500000",
+                    },
+                )
+                assert r.status_code == 201, r.text
+                body = r.json()
+                assert body["slug"] == "masala-house-andheri", body
+                state["outlet2"] = body["id"]
+                state["slug2"] = body["slug"]
+                # The outlet list now has both.
+                r = client.get("/api/restaurants/me/all")
+                assert r.status_code == 200, r.text
+                assert len(r.json()) == 2, r.json()
+                assert [o["slug"] for o in r.json()] == [
+                    "masala-house",
+                    "masala-house-andheri",
+                ]
+                # Default behaviour is unchanged: /me is the first outlet.
+                r = client.get("/api/restaurants/me")
+                assert r.json()["slug"] == "masala-house"
+                # ... and ?restaurant_id= picks the second outlet.
+                r = client.get(
+                    "/api/restaurants/me",
+                    params={"restaurant_id": state["outlet2"]},
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["slug"] == "masala-house-andheri"
+                # A foreign outlet id is a 404.
+                r = client.get(
+                    "/api/restaurants/me",
+                    params={
+                        "restaurant_id": "33333333-3333-3333-3333-333333333333"
+                    },
+                )
+                assert r.status_code == 404, r.status_code
+
+            def t_phase3_outlet_isolation():
+                # Menu built on outlet 2 only.
+                r = client.post(
+                    "/api/restaurants/me/categories",
+                    params={"restaurant_id": state["outlet2"]},
+                    json={"name": "Andheri Specials"},
+                )
+                assert r.status_code == 201, r.text
+                state["cat_o2"] = r.json()["id"]
+                r = client.post(
+                    "/api/restaurants/me/items",
+                    params={"restaurant_id": state["outlet2"]},
+                    json={
+                        "category_id": state["cat_o2"],
+                        "name": "Vada Pav",
+                        "price_paise": 5000,
+                        "veg": "veg",
+                    },
+                )
+                assert r.status_code == 201, r.text
+                state["item_o2"] = r.json()["id"]
+                # A category pins its outlet: an item in cat_o2 with the
+                # FIRST outlet's id must be refused.
+                r = client.get("/api/restaurants/me")
+                outlet1_id = r.json()["id"]
+                r = client.post(
+                    "/api/restaurants/me/items",
+                    params={"restaurant_id": outlet1_id},
+                    json={
+                        "category_id": state["cat_o2"],
+                        "name": "Wrong Outlet Dish",
+                        "price_paise": 100,
+                    },
+                )
+                assert r.status_code == 404, r.status_code
+                # ... while without a restaurant_id the category alone
+                # decides the outlet, so this lands on outlet 2.
+                r = client.post(
+                    "/api/restaurants/me/items",
+                    json={
+                        "category_id": state["cat_o2"],
+                        "name": "Bhel Puri",
+                        "price_paise": 6000,
+                        "veg": "veg",
+                    },
+                )
+                assert r.status_code == 201, r.text
+                state["item_o2b"] = r.json()["id"]
+                # Lists are scoped per outlet.
+                r = client.get("/api/restaurants/me/categories")
+                assert [c["name"] for c in r.json()] == ["Starters", "Mains"], r.json()
+                r = client.get(
+                    "/api/restaurants/me/categories",
+                    params={"restaurant_id": state["outlet2"]},
+                )
+                assert [c["name"] for c in r.json()] == ["Andheri Specials"]
+                r = client.get(
+                    "/api/restaurants/me/items",
+                    params={"restaurant_id": state["outlet2"]},
+                )
+                assert len(r.json()) == 2, r.json()
+                # A combo may not mix dishes from two outlets.
+                r = client.post(
+                    "/api/restaurants/me/combos",
+                    params={"restaurant_id": state["outlet2"]},
+                    json={
+                        "name": "Cross Outlet Combo",
+                        "item_ids": [state["item1"], state["item_o2"]],
+                        "price_paise": 100,
+                    },
+                )
+                assert r.status_code == 400, r.status_code
+                # Orders on outlet 2: per-restaurant numbering restarts.
+                r = client.post(
+                    f"/api/r/{state['slug2']}/orders",
+                    json={
+                        "table_no": 3,
+                        "items": [{"item_id": state["item_o2"], "quantity": 2}],
+                    },
+                )
+                assert r.status_code == 201, r.text
+                body = r.json()
+                assert body["total_paise"] == 10000, body
+                assert body["number"] == 1, body
+                state["order_o2"] = body["id"]
+                # Owner order lists are scoped too.
+                r = client.get("/api/restaurants/me/orders")
+                assert len(r.json()) == 3, r.json()
+                r = client.get(
+                    "/api/restaurants/me/orders",
+                    params={"restaurant_id": state["outlet2"]},
+                )
+                assert len(r.json()) == 1, r.json()
+                # An outlet-2 order is not visible under outlet 1's slug.
+                r = client.get(
+                    f"/api/r/{state['slug']}/orders/{state['order_o2']}"
+                )
+                assert r.status_code == 404, r.status_code
+
+            def t_phase3_staff():
+                # Create a kitchen staff member with a PIN.
+                r = client.post(
+                    "/api/restaurants/me/staff",
+                    json={"name": "Ravi", "pin": "1234"},
+                )
+                assert r.status_code == 201, r.text
+                body = r.json()
+                assert body["name"] == "Ravi"
+                assert body["role"] == "kitchen"
+                assert "pin" not in body and "pin_hash" not in body, body
+                state["staff_ravi"] = body["id"]
+                # Duplicate name and a too-short PIN are refused.
+                r = client.post(
+                    "/api/restaurants/me/staff",
+                    json={"name": "Ravi", "pin": "9999"},
+                )
+                assert r.status_code == 400, r.status_code
+                r = client.post(
+                    "/api/restaurants/me/staff",
+                    json={"name": "Short", "pin": "12"},
+                )
+                assert r.status_code == 422, r.status_code
+                r = client.get("/api/restaurants/me/staff")
+                assert [s["name"] for s in r.json()] == ["Ravi"], r.json()
+                # Staff login: wrong PIN / name / slug all 401.
+                for payload in [
+                    {"slug": "masala-house", "name": "Ravi", "pin": "0000"},
+                    {"slug": "masala-house", "name": "Nobody", "pin": "1234"},
+                    {"slug": "no-such-menu", "name": "Ravi", "pin": "1234"},
+                ]:
+                    r = client.post("/api/staff/login", json=payload)
+                    assert r.status_code == 401, (payload, r.status_code)
+                r = client.post(
+                    "/api/staff/login",
+                    json={"slug": "masala-house", "name": "Ravi", "pin": "1234"},
+                )
+                assert r.status_code == 200, r.text
+                body = r.json()
+                assert body["token"], body
+                assert body["restaurant_name"] == "Masala House"
+                staff_headers = {"Authorization": f"Bearer {body['token']}"}
+                # The board shows only this outlet's active orders.
+                r = client.get("/api/staff/orders", headers=staff_headers)
+                assert r.status_code == 200, r.text
+                board = r.json()
+                assert len(board) == 2, board  # order3 placed + order1 ready
+                assert board[0]["number"] == 3, board  # newest first
+                assert board[0]["status"] == "placed"
+                # Staff advance placed -> preparing -> ready, one step each.
+                r = client.patch(
+                    f"/api/staff/orders/{state['order3']}",
+                    json={"status": "preparing"},
+                    headers=staff_headers,
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["status"] == "preparing"
+                r = client.patch(
+                    f"/api/staff/orders/{state['order3']}",
+                    json={"status": "ready"},
+                    headers=staff_headers,
+                )
+                assert r.status_code == 200, r.text
+                # Serving and going backwards are NOT staff actions.
+                for bad in ["served", "placed", "cancelled"]:
+                    r = client.patch(
+                        f"/api/staff/orders/{state['order3']}",
+                        json={"status": bad},
+                        headers=staff_headers,
+                    )
+                    assert r.status_code in (400, 422), (bad, r.status_code)
+                # Staff tokens open nothing else. (The owner routes run
+                # under an auth override in this suite, so clear it here
+                # to test the real guard — same pattern as the owner
+                # patch test above.)
+                app.dependency_overrides.clear()
+                try:
+                    r = client.get("/api/restaurants/me", headers=staff_headers)
+                    assert r.status_code == 401, r.status_code
+                    r = client.patch(
+                        f"/api/restaurants/me/orders/{state['order3']}",
+                        json={"status": "served"},
+                        headers=staff_headers,
+                    )
+                    assert r.status_code == 401, r.status_code
+                finally:
+                    app.dependency_overrides[get_current_user_id] = (
+                        lambda: OWNER_ID
+                    )
+                r = client.get("/api/staff/orders")
+                assert r.status_code == 401, r.status_code
+                r = client.get(
+                    "/api/staff/orders",
+                    headers={"Authorization": "Bearer garbage"},
+                )
+                assert r.status_code == 401, r.status_code
+                # A staff member of outlet 1 cannot log in to outlet 2.
+                r = client.post(
+                    "/api/staff/login",
+                    json={
+                        "slug": "masala-house-andheri",
+                        "name": "Ravi",
+                        "pin": "1234",
+                    },
+                )
+                assert r.status_code == 401, r.status_code
+                # Outlet 2 gets its own staff member and its own board.
+                r = client.post(
+                    "/api/restaurants/me/staff",
+                    params={"restaurant_id": state["outlet2"]},
+                    json={"name": "Meena", "pin": "5678"},
+                )
+                assert r.status_code == 201, r.text
+                r = client.post(
+                    "/api/staff/login",
+                    json={
+                        "slug": "masala-house-andheri",
+                        "name": "Meena",
+                        "pin": "5678",
+                    },
+                )
+                assert r.status_code == 200, r.text
+                meena_headers = {"Authorization": f"Bearer {r.json()['token']}"}
+                r = client.get("/api/staff/orders", headers=meena_headers)
+                assert len(r.json()) == 1, r.json()
+                assert r.json()[0]["id"] == state["order_o2"]
+                # Removing staff kills their session at once.
+                r = client.delete(
+                    f"/api/restaurants/me/staff/{state['staff_ravi']}"
+                )
+                assert r.status_code == 204, r.status_code
+                r = client.get("/api/staff/orders", headers=staff_headers)
+                assert r.status_code == 401, r.status_code
+                r = client.post(
+                    "/api/staff/login",
+                    json={"slug": "masala-house", "name": "Ravi", "pin": "1234"},
+                )
+                assert r.status_code == 401, r.status_code
+
+            def t_phase3_translations():
+                # Hindi name/description for a dish and a category.
+                r = client.put(
+                    f"/api/restaurants/me/items/{state['item1']}/translation",
+                    json={
+                        "lang": "hi",
+                        "name": "पनीर टिक्का",
+                        "description": "चारकोल पर सेंका पनीर",
+                    },
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["name"] == "पनीर टिक्का"
+                r = client.put(
+                    f"/api/restaurants/me/categories/{state['cat1']}/translation",
+                    json={"lang": "hi", "name": "स्टार्टर्स"},
+                )
+                assert r.status_code == 200, r.text
+                r = client.get("/api/restaurants/me/translations")
+                assert r.status_code == 200, r.text
+                assert len(r.json()) == 2, r.json()
+                # The public menu serves them (and no owner-only fields).
+                r = client.get(f"/api/r/{state['slug']}")
+                body = r.json()
+                assert "whatsapp_number" not in body["restaurant"], body["restaurant"]
+                assert "owner_id" not in body["restaurant"], body["restaurant"]
+                by_item = {
+                    t["item_id"]: t for t in body["translations"] if t["item_id"]
+                }
+                assert by_item[state["item1"]]["name"] == "पनीर टिक्का"
+                assert by_item[state["item1"]]["lang"] == "hi"
+                by_cat = {
+                    t["category_id"]: t
+                    for t in body["translations"]
+                    if t["category_id"]
+                }
+                assert by_cat[state["cat1"]]["name"] == "स्टार्टर्स"
+                # Re-saving the same translation updates it, no duplicate.
+                r = client.put(
+                    f"/api/restaurants/me/items/{state['item1']}/translation",
+                    json={"lang": "hi", "name": "पनीर टिक्का स्पेशल"},
+                )
+                assert r.status_code == 200, r.text
+                r = client.get("/api/restaurants/me/translations")
+                assert len(r.json()) == 2, r.json()
+                # Deleting clears them again.
+                r = client.delete(
+                    f"/api/restaurants/me/items/{state['item1']}/translation"
+                )
+                assert r.status_code == 204, r.status_code
+                r = client.delete(
+                    f"/api/restaurants/me/categories/{state['cat1']}/translation"
+                )
+                assert r.status_code == 204, r.status_code
+                r = client.get("/api/restaurants/me/translations")
+                assert r.json() == [], r.json()
+
+            def t_phase3_whatsapp_number_private():
+                # The owner can set a WhatsApp number; the public menu
+                # must never show it.
+                r = client.put(
+                    "/api/restaurants/me",
+                    json={
+                        "name": "Masala House",
+                        "address": "12 MG Road",
+                        "hours": "11am – 11pm",
+                        "phone": "9876543210",
+                        "upi_id": "masalahouse@okhdfcbank",
+                        "whatsapp_number": "919876543210",
+                    },
+                )
+                assert r.status_code == 200, r.text
+                assert r.json()["whatsapp_number"] == "919876543210"
+                r = client.get(f"/api/r/{state['slug']}")
+                assert "whatsapp_number" not in r.json()["restaurant"]
+
+            def t_phase3_analytics_v2():
+                from datetime import datetime, timezone
+
+                r = client.get("/api/restaurants/me/analytics")
+                assert r.status_code == 200, r.text
+                body = r.json()
+                # Best sellers: cancelled orders never count, so the
+                # cancelled South Indian Combo is absent.
+                assert body["best_sellers"][0]["name"] == "Paneer Tikka", body[
+                    "best_sellers"
+                ]
+                assert body["best_sellers"][0]["qty"] == 2
+                assert body["best_sellers"][0]["revenue_paise"] == 49800
+                assert {
+                    b["name"] for b in body["best_sellers"]
+                } == {"Paneer Tikka", "Masala Dosa", "Filter Coffee"}
+                # Revenue per day: today is order1 (59700) + order3 (4000).
+                today = datetime.now(timezone.utc).date().isoformat()
+                today_rev = next(
+                    d for d in body["revenue_per_day"] if d["date"] == today
+                )
+                assert today_rev["revenue_paise"] == 63700, today_rev
+                assert today_rev["orders"] == 2
+                assert sum(d["orders"] for d in body["revenue_per_day"]) == 2
+                # Peak hours: 24 buckets, all of today's orders in one.
+                assert len(body["peak_hours"]) == 24
+                assert sum(h["orders"] for h in body["peak_hours"]) == 2
+                assert max(h["orders"] for h in body["peak_hours"]) == 2
+                # Phase 1 analytics still there.
+                assert body["total_views"] >= 2
+                assert len(body["views_per_day"]) == 14
+                # Outlet 2 has only its own numbers.
+                r = client.get(
+                    "/api/restaurants/me/analytics",
+                    params={"restaurant_id": state["outlet2"]},
+                )
+                body2 = r.json()
+                assert len(body2["best_sellers"]) == 1, body2["best_sellers"]
+                assert body2["best_sellers"][0]["name"] == "Vada Pav"
+                assert body2["best_sellers"][0]["qty"] == 2
+                assert body2["best_sellers"][0]["revenue_paise"] == 10000
+                today_rev2 = next(
+                    d for d in body2["revenue_per_day"] if d["date"] == today
+                )
+                assert today_rev2["revenue_paise"] == 10000
+                assert today_rev2["orders"] == 1
 
             def t_update_item():
                 r = client.put(
@@ -623,6 +1026,12 @@ def main():
                 ("phase2 clear special", t_clear_special),
                 ("phase2 deactivate combo", t_deactivate_combo),
                 ("phase2 upi qr without upi id", t_upi_qr_without_upi_id),
+                ("phase3 outlets", t_phase3_outlets),
+                ("phase3 outlet isolation", t_phase3_outlet_isolation),
+                ("phase3 staff pin + board", t_phase3_staff),
+                ("phase3 translations", t_phase3_translations),
+                ("phase3 whatsapp number private", t_phase3_whatsapp_number_private),
+                ("phase3 analytics v2", t_phase3_analytics_v2),
                 ("update item", t_update_item),
                 ("move category up", t_move_category),
                 ("delete item + category", t_delete_item_and_category),

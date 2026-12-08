@@ -19,7 +19,9 @@ class RestaurantBase(BaseModel):
 
 
 class RestaurantCreate(RestaurantBase):
-    pass
+    # WhatsApp number for free wa.me new-order alerts (e.g. 919876543210).
+    # Owner-only — it is NOT part of the public menu shape.
+    whatsapp_number: str = Field(default="", max_length=20)
 
 
 class RestaurantUpdate(BaseModel):
@@ -30,6 +32,7 @@ class RestaurantUpdate(BaseModel):
     hours: Optional[str] = None
     phone: Optional[str] = None
     upi_id: Optional[str] = Field(default=None, max_length=120)
+    whatsapp_number: Optional[str] = Field(default=None, max_length=20)
 
 
 class RestaurantOut(RestaurantBase):
@@ -37,6 +40,18 @@ class RestaurantOut(RestaurantBase):
 
     id: uuid.UUID
     owner_id: uuid.UUID
+    created_at: Optional[datetime] = None
+    # Owner-only fields (never served on the public menu).
+    whatsapp_number: str = ""
+
+
+class RestaurantPublicOut(RestaurantBase):
+    """The restaurant shape served on the public menu: no owner id, no
+    WhatsApp number — only what a customer needs to see."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
     created_at: Optional[datetime] = None
 
 
@@ -205,10 +220,11 @@ class UpiRefIn(BaseModel):
 
 
 class PublicMenuOut(BaseModel):
-    restaurant: RestaurantOut
+    restaurant: RestaurantPublicOut
     categories: List[CategoryWithItems] = []
     combos: List[ComboOut] = []
     specials: List[SpecialOut] = []
+    translations: List["TranslationOut"] = []
 
 
 class ViewLogIn(BaseModel):
@@ -226,11 +242,86 @@ class MostViewedItem(BaseModel):
     views: int
 
 
+class BestSeller(BaseModel):
+    name: str
+    qty: int
+    revenue_paise: int
+
+
+class RevenuePerDay(BaseModel):
+    date: str
+    revenue_paise: int
+    orders: int
+
+
+class PeakHour(BaseModel):
+    hour: int
+    orders: int
+
+
 class AnalyticsOut(BaseModel):
     views_per_day: List[ViewsPerDay] = []
     most_viewed: List[MostViewedItem] = []
     total_views: int = 0
+    # Analytics v2 — built from the orders table (cancelled orders excluded).
+    best_sellers: List[BestSeller] = []
+    revenue_per_day: List[RevenuePerDay] = []
+    peak_hours: List[PeakHour] = []
 
 
 class MoveIn(BaseModel):
     direction: Literal["up", "down"]
+
+
+# ------------------------------------------------------------------ Phase 3
+
+class StaffCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    # Short numeric PIN the staff member types on the kitchen board.
+    pin: str = Field(min_length=4, max_length=8, pattern=r"^\d{4,8}$")
+
+
+class StaffOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    restaurant_id: uuid.UUID
+    name: str
+    role: str = "kitchen"
+    created_at: Optional[datetime] = None
+
+
+class StaffLoginIn(BaseModel):
+    slug: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=80)
+    pin: str = Field(min_length=4, max_length=8)
+
+
+class StaffLoginOut(BaseModel):
+    token: str
+    staff_name: str
+    restaurant_id: uuid.UUID
+    restaurant_name: str
+    slug: str
+
+
+class StaffOrderStatusUpdate(BaseModel):
+    # Kitchen staff move orders forward only: placed → preparing → ready.
+    status: Literal["preparing", "ready"]
+
+
+class TranslationIn(BaseModel):
+    lang: str = Field(default="hi", min_length=2, max_length=5)
+    name: str = Field(default="", max_length=120)
+    description: str = Field(default="", max_length=500)
+
+
+class TranslationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    item_id: Optional[uuid.UUID] = None
+    category_id: Optional[uuid.UUID] = None
+    lang: str
+    name: str
+    description: str = ""

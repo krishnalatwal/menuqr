@@ -19,6 +19,7 @@ from database import Base, engine  # noqa: E402
 import models  # noqa: E402,F401  (registers the tables on Base)
 import routes_owner  # noqa: E402
 import routes_public  # noqa: E402
+import routes_staff  # noqa: E402
 
 app = FastAPI(title="MenuQR API")
 
@@ -39,6 +40,7 @@ app.add_middleware(
 
 app.include_router(routes_public.router, prefix="/api")
 app.include_router(routes_owner.router, prefix="/api")
+app.include_router(routes_staff.router, prefix="/api")
 
 
 @app.on_event("startup")

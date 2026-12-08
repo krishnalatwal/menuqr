@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut, API_BASE } from "../lib/api";
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut, API_BASE, withOutlet } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { rupeesToPaise, formatPaise, VEG_LABELS } from "../lib/format";
 import { uploadPhoto } from "../lib/photos";
@@ -54,7 +54,16 @@ function StoreIcon() {
   );
 }
 
-function ProfileForm({ initial, onSaved }) {
+function StaffIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden="true">
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5" />
+    </svg>
+  );
+}
+
+function ProfileForm({ initial, outletId, onSaved }) {
   const [form, setForm] = useState({
     name: initial?.name ?? "",
     slug: initial?.slug ?? "",
@@ -63,6 +72,7 @@ function ProfileForm({ initial, onSaved }) {
     hours: initial?.hours ?? "",
     phone: initial?.phone ?? "",
     upi_id: initial?.upi_id ?? "",
+    whatsapp_number: initial?.whatsapp_number ?? "",
   });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -76,7 +86,11 @@ function ProfileForm({ initial, onSaved }) {
     setError("");
     setBusy(true);
     try {
-      const saved = await apiPut("/api/restaurants/me", form, { auth: true });
+      const saved = await apiPut(
+        withOutlet("/api/restaurants/me", outletId),
+        form,
+        { auth: true },
+      );
       onSaved(saved);
     } catch (e) {
       setError(e.message);
@@ -164,6 +178,17 @@ function ProfileForm({ initial, onSaved }) {
             placeholder="yourname@okhdfcbank"
           />
         </Field>
+        <Field
+          label="WhatsApp number (for order alerts)"
+          hint="Your WhatsApp number with country code, e.g. 919876543210. When a new order arrives you can tap “Send WhatsApp alert” to share it to this number — free, no WhatsApp API, nothing is sent automatically."
+        >
+          <input
+            value={form.whatsapp_number}
+            onChange={(e) => set("whatsapp_number", e.target.value)}
+            className={inputClass}
+            placeholder="919876543210"
+          />
+        </Field>
       </div>
       <ErrorBox message={error} />
       <PrimaryButton type="submit" disabled={busy} className="mt-6 px-6 py-2.5">
@@ -173,11 +198,13 @@ function ProfileForm({ initial, onSaved }) {
   );
 }
 
-function ItemForm({ categoryId, initial, ownerId, onSaved, onCancel }) {
+function ItemForm({ categoryId, initial, ownerId, outletId, translation, onSaved, onCancel }) {
   const [form, setForm] = useState({
     name: initial?.name ?? "",
     description: initial?.description ?? "",
     price: initial ? String(initial.price_paise / 100) : "",
+    hindiName: translation?.name ?? "",
+    hindiDescription: translation?.description ?? "",
     veg: initial?.veg ?? "veg",
     spice: initial?.spice ?? 0,
     bestseller: initial?.bestseller ?? false,
@@ -218,13 +245,36 @@ function ItemForm({ categoryId, initial, ownerId, onSaved, onCancel }) {
       };
       let saved;
       if (initial) {
-        saved = await apiPut(`/api/restaurants/me/items/${initial.id}`, payload, {
-          auth: true,
-        });
+        saved = await apiPut(
+          withOutlet(`/api/restaurants/me/items/${initial.id}`, outletId),
+          payload,
+          { auth: true },
+        );
       } else {
         saved = await apiPost(
-          "/api/restaurants/me/items",
+          withOutlet("/api/restaurants/me/items", outletId),
           { ...payload, category_id: categoryId },
+          { auth: true },
+        );
+      }
+      // Hindi name/description for the EN/HI toggle on the public menu.
+      const hindiName = form.hindiName.trim();
+      const hindiDescription = form.hindiDescription.trim();
+      if (hindiName || hindiDescription) {
+        await apiPut(
+          withOutlet(
+            `/api/restaurants/me/items/${saved.id}/translation`,
+            outletId,
+          ),
+          { lang: "hi", name: hindiName, description: hindiDescription },
+          { auth: true },
+        );
+      } else if (translation) {
+        await apiDelete(
+          withOutlet(
+            `/api/restaurants/me/items/${saved.id}/translation`,
+            outletId,
+          ),
           { auth: true },
         );
       }
@@ -272,6 +322,27 @@ function ItemForm({ categoryId, initial, ownerId, onSaved, onCancel }) {
             onChange={(e) => set("description", e.target.value)}
             className={inputClass}
             placeholder="Char-grilled cottage cheese, mint chutney"
+          />
+        </Field>
+      </div>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <Field
+          label="Hindi name (optional)"
+          hint="Shown when customers switch the menu to Hindi."
+        >
+          <input
+            value={form.hindiName}
+            onChange={(e) => set("hindiName", e.target.value)}
+            className={inputClass}
+            placeholder="पनीर टिक्का"
+          />
+        </Field>
+        <Field label="Hindi description (optional)">
+          <input
+            value={form.hindiDescription}
+            onChange={(e) => set("hindiDescription", e.target.value)}
+            className={inputClass}
+            placeholder="चारकोल पर सेंका पनीर"
           />
         </Field>
       </div>
@@ -394,7 +465,19 @@ function nextStep(order) {
   return null;
 }
 
-function OrderCard({ order, onAdvance, onVerifyPayment, onCancel, confirmCancel, setConfirmCancel, big }) {
+// Free wa.me alert: opens WhatsApp with a prefilled order summary for the
+// owner's number (set in the profile). Nothing is sent automatically and
+// there is no paid WhatsApp API involved.
+function whatsappAlertUrl(number, order) {
+  const lines = order.items.map((l) => `${l.quantity} × ${l.name}`).join(", ");
+  const text =
+    `New order #${order.number} — Table ${order.table_no}: ${lines}. ` +
+    `Total ${formatPaise(order.total_paise)}.` +
+    (order.customer_name ? ` ${order.customer_name}` : "");
+  return `https://wa.me/${number.replace(/\D/g, "")}?text=${encodeURIComponent(text)}`;
+}
+
+function OrderCard({ order, onAdvance, onVerifyPayment, onCancel, confirmCancel, setConfirmCancel, big, whatsappNumber }) {
   const [nextStatus, nextLabel] = nextStep(order) ?? [];
   return (
     <div
@@ -482,6 +565,21 @@ function OrderCard({ order, onAdvance, onVerifyPayment, onCancel, confirmCancel,
           </DangerButton>
         </div>
       ) : null}
+      {order.status === "placed" && whatsappNumber ? (
+        <div className="mt-3">
+          <a
+            href={whatsappAlertUrl(whatsappNumber, order)}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-green-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-green-700"
+          >
+            Send WhatsApp alert
+          </a>
+          <span className="ml-2 text-[11px] text-stone-500">
+            Opens WhatsApp with this order prefilled — you choose who to send it to.
+          </span>
+        </div>
+      ) : null}
       {confirmCancel === order.id ? (
         <div className="mt-4 flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm">
           <span className="flex-1 font-medium text-red-800">
@@ -499,7 +597,7 @@ function OrderCard({ order, onAdvance, onVerifyPayment, onCancel, confirmCancel,
   );
 }
 
-function OrdersSection() {
+function OrdersSection({ outletId, whatsappNumber }) {
   const [orders, setOrders] = useState([]);
   const [todayOrders, setTodayOrders] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -510,8 +608,8 @@ function OrdersSection() {
   const loadOrders = useCallback(async () => {
     try {
       const [active, today] = await Promise.all([
-        apiGet("/api/restaurants/me/orders?status=active", { auth: true }),
-        apiGet("/api/restaurants/me/orders?today=true", { auth: true }),
+        apiGet(withOutlet("/api/restaurants/me/orders?status=active", outletId), { auth: true }),
+        apiGet(withOutlet("/api/restaurants/me/orders?today=true", outletId), { auth: true }),
       ]);
       setOrders(active);
       setTodayOrders(today);
@@ -529,7 +627,7 @@ function OrdersSection() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [outletId]);
 
   useEffect(() => {
     loadOrders();
@@ -543,7 +641,7 @@ function OrdersSection() {
 
   async function patchOrder(id, body) {
     try {
-      await apiPatch(`/api/restaurants/me/orders/${id}`, body, { auth: true });
+      await apiPatch(withOutlet(`/api/restaurants/me/orders/${id}`, outletId), body, { auth: true });
       setConfirmCancel(null);
       loadOrders();
     } catch (e) {
@@ -601,6 +699,12 @@ function OrdersSection() {
             When a customer scans a table QR and places an order, it shows up
             here instantly.
           </p>
+          {!whatsappNumber ? (
+            <p className="mx-auto mt-2 max-w-sm text-xs text-stone-500">
+              Tip: add your WhatsApp number in Profile and a “Send WhatsApp
+              alert” button appears on each new order.
+            </p>
+          ) : null}
         </div>
       ) : kitchen ? (
         <div className="grid gap-4 sm:grid-cols-2">
@@ -609,6 +713,7 @@ function OrdersSection() {
               key={order.id}
               order={order}
               big
+              whatsappNumber={whatsappNumber}
               confirmCancel={confirmCancel}
               setConfirmCancel={setConfirmCancel}
               onAdvance={(id, status) => patchOrder(id, { status })}
@@ -625,6 +730,7 @@ function OrdersSection() {
             <OrderCard
               key={order.id}
               order={order}
+              whatsappNumber={whatsappNumber}
               confirmCancel={confirmCancel}
               setConfirmCancel={setConfirmCancel}
               onAdvance={(id, status) => patchOrder(id, { status })}
@@ -680,7 +786,7 @@ function OrdersSection() {
   );
 }
 
-function CombosSection() {
+function CombosSection({ outletId }) {
   const [combos, setCombos] = useState([]);
   const [items, setItems] = useState([]);
   const [name, setName] = useState("");
@@ -693,8 +799,8 @@ function CombosSection() {
   const loadCombos = useCallback(async () => {
     try {
       const [cs, allItems] = await Promise.all([
-        apiGet("/api/restaurants/me/combos", { auth: true }),
-        apiGet("/api/restaurants/me/items", { auth: true }),
+        apiGet(withOutlet("/api/restaurants/me/combos", outletId), { auth: true }),
+        apiGet(withOutlet("/api/restaurants/me/items", outletId), { auth: true }),
       ]);
       setCombos(cs);
       setItems(allItems);
@@ -709,7 +815,7 @@ function CombosSection() {
     } finally {
       setLoaded(true);
     }
-  }, []);
+  }, [outletId]);
 
   useEffect(() => {
     loadCombos();
@@ -736,7 +842,7 @@ function CombosSection() {
     setBusy(true);
     try {
       await apiPost(
-        "/api/restaurants/me/combos",
+        withOutlet("/api/restaurants/me/combos", outletId),
         { name: name.trim(), item_ids: selected, price_paise },
         { auth: true },
       );
@@ -754,7 +860,7 @@ function CombosSection() {
   async function toggleCombo(combo) {
     try {
       await apiPatch(
-        `/api/restaurants/me/combos/${combo.id}`,
+        withOutlet(`/api/restaurants/me/combos/${combo.id}`, outletId),
         { active: !combo.active },
         { auth: true },
       );
@@ -766,7 +872,7 @@ function CombosSection() {
 
   async function deleteCombo(id) {
     try {
-      await apiDelete(`/api/restaurants/me/combos/${id}`, { auth: true });
+      await apiDelete(withOutlet(`/api/restaurants/me/combos/${id}`, outletId), { auth: true });
       loadCombos();
     } catch (e) {
       setError(e.message);
@@ -904,9 +1010,239 @@ function CombosSection() {
   );
 }
 
+function StaffSection({ outletId, restaurantSlug }) {
+  const [staff, setStaff] = useState([]);
+  const [name, setName] = useState("");
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [created, setCreated] = useState(null);
+  const [confirmRemove, setConfirmRemove] = useState(null);
+
+  const loadStaff = useCallback(async () => {
+    try {
+      const list = await apiGet(
+        withOutlet("/api/restaurants/me/staff", outletId),
+        { auth: true },
+      );
+      setStaff(list);
+    } catch (e) {
+      if (e.status !== 404) setError(e.message);
+      setStaff([]);
+    } finally {
+      setLoaded(true);
+    }
+  }, [outletId]);
+
+  useEffect(() => {
+    loadStaff();
+  }, [loadStaff]);
+
+  async function createStaff(event) {
+    event.preventDefault();
+    setError("");
+    if (!/^\d{4,8}$/.test(pin)) {
+      setError("The PIN must be 4–8 digits.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiPost(
+        withOutlet("/api/restaurants/me/staff", outletId),
+        { name: name.trim(), pin },
+        { auth: true },
+      );
+      setCreated({ name: name.trim(), pin });
+      setName("");
+      setPin("");
+      loadStaff();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeStaff(id) {
+    try {
+      await apiDelete(
+        withOutlet(`/api/restaurants/me/staff/${id}`, outletId),
+        { auth: true },
+      );
+      setConfirmRemove(null);
+      loadStaff();
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  if (!loaded) return <Spinner />;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-xl font-bold">Kitchen staff</h2>
+        <p className="text-sm text-stone-500">
+          Give your kitchen a login that sees only the ticket board — no menu
+          editing, no orders management, no settings. Staff sign in at{" "}
+          <a
+            href="/kitchen"
+            target="_blank"
+            rel="noreferrer"
+            className="font-medium text-green-700 hover:underline"
+          >
+            /kitchen
+          </a>{" "}
+          with this outlet&rsquo;s link slug, their name and their PIN.
+        </p>
+      </div>
+
+      <form
+        onSubmit={createStaff}
+        className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6"
+      >
+        <p className="font-bold">Add a kitchen login</p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <Field label="Staff name">
+            <input
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className={inputClass}
+              placeholder="Ravi"
+            />
+          </Field>
+          <Field
+            label="PIN (4–8 digits)"
+            hint="Staff type this on the kitchen board. Keep it simple enough to remember, hard enough to guess."
+          >
+            <input
+              required
+              inputMode="numeric"
+              value={pin}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 8))}
+              className={inputClass}
+              placeholder="1234"
+            />
+          </Field>
+        </div>
+        <ErrorBox message={error} />
+        <PrimaryButton type="submit" disabled={busy} className="mt-4">
+          {busy ? "Adding…" : "Add staff member"}
+        </PrimaryButton>
+      </form>
+
+      {created ? (
+        <div className="rounded-2xl border border-green-700/30 bg-green-50 p-5">
+          <p className="font-bold text-green-900">
+            {created.name}&rsquo;s kitchen login is ready
+          </p>
+          <p className="mt-2 text-sm text-green-900">
+            Outlet link: <code className="font-semibold">{restaurantSlug}</code>
+            {" · "}Name: <code className="font-semibold">{created.name}</code>
+            {" · "}PIN: <code className="text-lg font-bold tracking-widest">{created.pin}</code>
+          </p>
+          <p className="mt-1 text-xs text-green-800">
+            Share this once — the PIN is stored as a hash and can&rsquo;t be
+            shown again. If it&rsquo;s forgotten, remove the staff member and
+            add them again with a new PIN.
+          </p>
+          <GhostButton onClick={() => setCreated(null)} className="mt-3">
+            Dismiss
+          </GhostButton>
+        </div>
+      ) : null}
+
+      {staff.length === 0 ? (
+        <p className="text-sm text-stone-600">
+          No kitchen staff yet for this outlet.
+        </p>
+      ) : (
+        <div className="space-y-3">
+          {staff.map((member) => (
+            <div
+              key={member.id}
+              className="flex flex-wrap items-center gap-3 rounded-2xl border border-stone-200 bg-white p-4 shadow-sm"
+            >
+              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-green-100 text-base font-bold text-green-800">
+                {member.name.charAt(0).toUpperCase()}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="font-bold">{member.name}</p>
+                <p className="text-xs text-stone-500">
+                  Kitchen board only · added{" "}
+                  {member.created_at
+                    ? new Date(member.created_at).toLocaleDateString()
+                    : "recently"}
+                </p>
+              </div>
+              {confirmRemove === member.id ? (
+                <div className="flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-sm">
+                  <span className="font-medium text-red-800">
+                    Remove {member.name}? Their login stops working at once.
+                  </span>
+                  <DangerButton
+                    onClick={() => removeStaff(member.id)}
+                    className="px-2.5 py-1 text-xs"
+                  >
+                    Yes, remove
+                  </DangerButton>
+                  <GhostButton
+                    onClick={() => setConfirmRemove(null)}
+                    className="px-2.5 py-1 text-xs"
+                  >
+                    Keep
+                  </GhostButton>
+                </div>
+              ) : (
+                <DangerButton onClick={() => setConfirmRemove(member.id)}>
+                  Remove
+                </DangerButton>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
+        <h3 className="font-bold">The kitchen board</h3>
+        <p className="mt-1 text-sm leading-relaxed text-stone-600">
+          Open{" "}
+          <a
+            href="/kitchen"
+            target="_blank"
+            rel="noreferrer"
+            className="font-medium text-green-700 hover:underline"
+          >
+            /kitchen
+          </a>{" "}
+          on a tablet in the kitchen and leave it on all day — it refreshes
+          itself, highlights new orders, and staff advance orders Placed →
+          Preparing → Ready. Serving an order and verifying payments stay
+          with you, here in the dashboard.
+        </p>
+        <a
+          href="/kitchen"
+          target="_blank"
+          rel="noreferrer"
+          className="mt-3 inline-block rounded-lg bg-green-700 px-4 py-2 text-sm font-semibold text-white hover:bg-green-800"
+        >
+          Open kitchen board →
+        </a>
+      </div>
+    </div>
+  );
+}
+
 export default function DashboardPage() {
   const { user } = useAuth();
   const [restaurant, setRestaurant] = useState(null);
+  const [outlets, setOutlets] = useState([]);
+  const [outletId, setOutletId] = useState(null);
+  const [showNewOutlet, setShowNewOutlet] = useState(false);
+  const [newOutletName, setNewOutletName] = useState("");
+  const [newOutletSlug, setNewOutletSlug] = useState("");
   const [categories, setCategories] = useState([]);
   const [items, setItems] = useState([]);
   const [analytics, setAnalytics] = useState(null);
@@ -921,13 +1257,16 @@ export default function DashboardPage() {
   const [specials, setSpecials] = useState({});
   const [specialFor, setSpecialFor] = useState(null);
   const [specialPrice, setSpecialPrice] = useState("");
+  const [translations, setTranslations] = useState({});
 
   const loadAll = useCallback(async () => {
     setError("");
     // Only a 404 from /me itself means "no restaurant yet" (show setup).
     // A 404 from any later call must not wipe the restaurant we just got.
     try {
-      const me = await apiGet("/api/restaurants/me", { auth: true });
+      const me = await apiGet(withOutlet("/api/restaurants/me", outletId), {
+        auth: true,
+      });
       setRestaurant(me);
     } catch (e) {
       if (e.status === 404) {
@@ -938,10 +1277,23 @@ export default function DashboardPage() {
       setLoading(false);
       return;
     }
+    // All of the owner's outlets (for the switcher). An older backend
+    // answers 404 for /all — then there is just this one outlet.
+    try {
+      const all = await apiGet("/api/restaurants/me/all", { auth: true });
+      setOutlets(all);
+    } catch (e) {
+      if (e.status !== 404) setError(e.message);
+      setOutlets([]);
+    }
     try {
       const [cats, allItems] = await Promise.all([
-        apiGet("/api/restaurants/me/categories", { auth: true }),
-        apiGet("/api/restaurants/me/items", { auth: true }),
+        apiGet(withOutlet("/api/restaurants/me/categories", outletId), {
+          auth: true,
+        }),
+        apiGet(withOutlet("/api/restaurants/me/items", outletId), {
+          auth: true,
+        }),
       ]);
       setCategories(cats);
       setItems(allItems);
@@ -953,9 +1305,10 @@ export default function DashboardPage() {
     // Specials live on the Phase 2 backend. An older backend answers 404
     // for /specials — that means "no specials", not "no restaurant".
     try {
-      const todaySpecials = await apiGet("/api/restaurants/me/specials", {
-        auth: true,
-      });
+      const todaySpecials = await apiGet(
+        withOutlet("/api/restaurants/me/specials", outletId),
+        { auth: true },
+      );
       const specialMap = {};
       for (const s of todaySpecials) specialMap[s.item_id] = s.special_price_paise;
       setSpecials(specialMap);
@@ -963,8 +1316,24 @@ export default function DashboardPage() {
       if (e.status !== 404) setError(e.message);
       setSpecials({});
     }
+    // Hindi translations for the EN/HI menu toggle.
+    try {
+      const rows = await apiGet(
+        withOutlet("/api/restaurants/me/translations", outletId),
+        { auth: true },
+      );
+      const map = {};
+      for (const row of rows) {
+        if (row.item_id) map[`item:${row.item_id}`] = row;
+        if (row.category_id) map[`cat:${row.category_id}`] = row;
+      }
+      setTranslations(map);
+    } catch (e) {
+      if (e.status !== 404) setError(e.message);
+      setTranslations({});
+    }
     setLoading(false);
-  }, []);
+  }, [outletId]);
 
   useEffect(() => {
     loadAll();
@@ -972,18 +1341,37 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (tab === "analytics" && restaurant) {
-      apiGet("/api/restaurants/me/analytics", { auth: true })
+      apiGet(withOutlet("/api/restaurants/me/analytics", outletId), { auth: true })
         .then(setAnalytics)
         .catch((e) => setError(e.message));
     }
-  }, [tab, restaurant]);
+  }, [tab, restaurant, outletId]);
+
+  async function createOutlet(event) {
+    event.preventDefault();
+    if (!newOutletName.trim()) return;
+    try {
+      const created = await apiPost(
+        "/api/restaurants/me/outlets",
+        { name: newOutletName.trim(), slug: newOutletSlug.trim() || undefined },
+        { auth: true },
+      );
+      setNewOutletName("");
+      setNewOutletSlug("");
+      setShowNewOutlet(false);
+      setOutletId(created.id);
+      setTab("profile");
+    } catch (e) {
+      setError(e.message);
+    }
+  }
 
   async function addCategory(event) {
     event.preventDefault();
     if (!newCategory.trim()) return;
     try {
       await apiPost(
-        "/api/restaurants/me/categories",
+        withOutlet("/api/restaurants/me/categories", outletId),
         { name: newCategory.trim() },
         { auth: true },
       );
@@ -997,7 +1385,7 @@ export default function DashboardPage() {
   async function moveCategory(id, direction) {
     try {
       await apiPost(
-        `/api/restaurants/me/categories/${id}/move`,
+        withOutlet(`/api/restaurants/me/categories/${id}/move`, outletId),
         { direction },
         { auth: true },
       );
@@ -1011,7 +1399,7 @@ export default function DashboardPage() {
     if (!name.trim()) return;
     try {
       await apiPut(
-        `/api/restaurants/me/categories/${id}`,
+        withOutlet(`/api/restaurants/me/categories/${id}`, outletId),
         { name: name.trim() },
         { auth: true },
       );
@@ -1021,10 +1409,30 @@ export default function DashboardPage() {
     }
   }
 
+  async function saveCategoryTranslation(id, hindiName) {
+    try {
+      if (hindiName.trim()) {
+        await apiPut(
+          withOutlet(`/api/restaurants/me/categories/${id}/translation`, outletId),
+          { lang: "hi", name: hindiName.trim() },
+          { auth: true },
+        );
+      } else {
+        await apiDelete(
+          withOutlet(`/api/restaurants/me/categories/${id}/translation`, outletId),
+          { auth: true },
+        );
+      }
+      loadAll();
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
   async function moveItem(id, direction) {
     try {
       await apiPost(
-        `/api/restaurants/me/items/${id}/move`,
+        withOutlet(`/api/restaurants/me/items/${id}/move`, outletId),
         { direction },
         { auth: true },
       );
@@ -1038,11 +1446,11 @@ export default function DashboardPage() {
     if (!confirmDelete) return;
     try {
       if (confirmDelete.kind === "item") {
-        await apiDelete(`/api/restaurants/me/items/${confirmDelete.id}`, {
+        await apiDelete(withOutlet(`/api/restaurants/me/items/${confirmDelete.id}`, outletId), {
           auth: true,
         });
       } else {
-        await apiDelete(`/api/restaurants/me/categories/${confirmDelete.id}`, {
+        await apiDelete(withOutlet(`/api/restaurants/me/categories/${confirmDelete.id}`, outletId), {
           auth: true,
         });
       }
@@ -1061,7 +1469,7 @@ export default function DashboardPage() {
     }
     try {
       await apiPatch(
-        `/api/restaurants/me/items/${itemId}/special`,
+        withOutlet(`/api/restaurants/me/items/${itemId}/special`, outletId),
         { special_price_paise: price_paise },
         { auth: true },
       );
@@ -1076,7 +1484,7 @@ export default function DashboardPage() {
   async function clearSpecial(itemId) {
     try {
       await apiPatch(
-        `/api/restaurants/me/items/${itemId}/special`,
+        withOutlet(`/api/restaurants/me/items/${itemId}/special`, outletId),
         { special_price_paise: null },
         { auth: true },
       );
@@ -1154,12 +1562,31 @@ export default function DashboardPage() {
   const todayViews =
     analytics?.views_per_day?.[analytics.views_per_day.length - 1]?.views ?? 0;
   const topDish = analytics?.most_viewed?.[0];
+  const maxBestSellerQty = Math.max(
+    1,
+    ...(analytics?.best_sellers.map((b) => b.qty) ?? [1]),
+  );
+  const maxDayRevenue = Math.max(
+    1,
+    ...(analytics?.revenue_per_day.map((d) => d.revenue_paise) ?? [1]),
+  );
+  const maxPeakOrders = Math.max(
+    1,
+    ...(analytics?.peak_hours.map((h) => h.orders) ?? [1]),
+  );
+  const todayRevenue =
+    analytics?.revenue_per_day?.[analytics.revenue_per_day.length - 1];
+  const peakHour = (analytics?.peak_hours ?? []).reduce(
+    (best, h) => (h.orders > (best?.orders ?? -1) ? h : best),
+    null,
+  );
 
   const tabs = [
     ["orders", "Orders", <OrdersIcon key="orders" />],
     ["menu", "Menu", <ListIcon key="menu" />],
     ["combos", "Combos", <ComboIcon key="combos" />],
     ["qr", "QR code", <QrIcon key="qr" />],
+    ["staff", "Staff", <StaffIcon key="staff" />],
     ["analytics", "Analytics", <ChartIcon key="analytics" />],
     ["profile", "Profile", <StoreIcon key="profile" />],
   ];
@@ -1202,6 +1629,74 @@ export default function DashboardPage() {
           </button>
         </div>
       </div>
+
+      {/* Outlet switcher */}
+      {outlets.length > 0 ? (
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <label className="text-sm font-semibold text-stone-600">
+            Outlet:
+          </label>
+          <select
+            value={outletId ?? outlets[0]?.id ?? ""}
+            onChange={(e) => {
+              setOutletId(e.target.value || null);
+              setTab("orders");
+            }}
+            className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm font-semibold outline-none focus:border-green-700"
+            aria-label="Choose outlet"
+          >
+            {outlets.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name} · /r/{o.slug}
+              </option>
+            ))}
+          </select>
+          <span className="text-xs text-stone-500">
+            {outlets.length === 1
+              ? "One outlet — each outlet has its own menu, orders, QR and UPI ID."
+              : `${outlets.length} outlets — switch to see each one’s menu, orders and QR.`}
+          </span>
+          {!showNewOutlet ? (
+            <GhostButton onClick={() => setShowNewOutlet(true)} className="text-xs">
+              + New outlet
+            </GhostButton>
+          ) : null}
+        </div>
+      ) : null}
+      {showNewOutlet ? (
+        <form
+          onSubmit={createOutlet}
+          className="mt-3 flex flex-wrap items-end gap-2 rounded-xl border border-green-700/30 bg-green-50/60 p-3"
+        >
+          <Field label="Outlet name">
+            <input
+              required
+              value={newOutletName}
+              onChange={(e) => setNewOutletName(e.target.value)}
+              className={inputClass}
+              placeholder="Masala House — Andheri"
+            />
+          </Field>
+          <Field label="Link slug (optional)">
+            <input
+              value={newOutletSlug}
+              onChange={(e) => setNewOutletSlug(e.target.value)}
+              className={inputClass}
+              placeholder="masala-house-andheri"
+            />
+          </Field>
+          <PrimaryButton type="submit" className="px-4 py-2 text-sm">
+            Create outlet
+          </PrimaryButton>
+          <GhostButton
+            type="button"
+            onClick={() => setShowNewOutlet(false)}
+            className="px-3 py-2 text-sm"
+          >
+            Cancel
+          </GhostButton>
+        </form>
+      ) : null}
       <div className="mt-4">
         <ErrorBox message={error} />
       </div>
@@ -1263,14 +1758,24 @@ export default function DashboardPage() {
 
         {/* Content */}
         <div className="min-w-0">
-          {tab === "orders" && <OrdersSection />}
+          {tab === "orders" && (
+            <OrdersSection
+              outletId={outletId}
+              whatsappNumber={restaurant.whatsapp_number}
+            />
+          )}
 
-          {tab === "combos" && <CombosSection />}
+          {tab === "combos" && <CombosSection outletId={outletId} />}
+
+          {tab === "staff" && (
+            <StaffSection outletId={outletId} restaurantSlug={restaurant.slug} />
+          )}
 
           {tab === "profile" && (
             <div>
               <ProfileForm
                 initial={restaurant}
+                outletId={outletId}
                 onSaved={(saved) => {
                   setRestaurant(saved);
                   loadAll();
@@ -1371,6 +1876,27 @@ export default function DashboardPage() {
                           Delete
                         </DangerButton>
                       </div>
+                    </div>
+                    <div className="mt-2 flex items-center gap-2">
+                      <span className="shrink-0 text-xs font-medium text-stone-500">
+                        हिन्दी name:
+                      </span>
+                      <input
+                        defaultValue={translations[`cat:${category.id}`]?.name ?? ""}
+                        onBlur={(e) => {
+                          const current =
+                            translations[`cat:${category.id}`]?.name ?? "";
+                          if (e.target.value !== current) {
+                            saveCategoryTranslation(category.id, e.target.value);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") e.target.blur();
+                        }}
+                        aria-label="Hindi category name"
+                        placeholder="हिन्दी नाम (optional) — shown when customers switch to Hindi"
+                        className="min-w-[140px] flex-1 rounded-md border border-transparent px-2 py-1 text-sm text-stone-600 hover:border-stone-200 focus:border-green-700 focus:outline-none"
+                      />
                     </div>
 
                     <div className="mt-4 divide-y divide-stone-100 border-t border-stone-100">
@@ -1516,6 +2042,8 @@ export default function DashboardPage() {
                           categoryId={category.id}
                           initial={editingItem}
                           ownerId={user.id}
+                          outletId={outletId}
+                          translation={translations[`item:${editingItem.id}`]}
                           onSaved={() => {
                             setEditingItem(null);
                             loadAll();
@@ -1530,6 +2058,8 @@ export default function DashboardPage() {
                           categoryId={category.id}
                           initial={null}
                           ownerId={user.id}
+                          outletId={outletId}
+                          translation={null}
                           onSaved={() => {
                             setAddingItemFor(null);
                             loadAll();
@@ -1697,6 +2227,122 @@ export default function DashboardPage() {
                         ))}
                       </ul>
                     )}
+                  </div>
+
+                  {/* Analytics v2 — from orders, not views */}
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="rounded-xl border border-stone-200 bg-white p-4">
+                      <p className="text-xl font-bold sm:text-2xl">
+                        {todayRevenue ? formatPaise(todayRevenue.revenue_paise) : "₹0"}
+                      </p>
+                      <p className="text-xs text-stone-500">revenue · today</p>
+                    </div>
+                    <div className="rounded-xl border border-stone-200 bg-white p-4">
+                      <p className="text-xl font-bold sm:text-2xl">
+                        {todayRevenue ? todayRevenue.orders : 0}
+                      </p>
+                      <p className="text-xs text-stone-500">orders · today</p>
+                    </div>
+                    <div className="rounded-xl border border-stone-200 bg-white p-4">
+                      <p className="truncate text-xl font-bold sm:text-2xl">
+                        {peakHour && peakHour.orders > 0
+                          ? `${peakHour.hour}:00`
+                          : "—"}
+                      </p>
+                      <p className="text-xs text-stone-500">
+                        {peakHour && peakHour.orders > 0
+                          ? `${peakHour.orders} orders · busiest hour`
+                          : "no orders yet"}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
+                    <h2 className="text-lg font-bold">Best sellers — last 14 days</h2>
+                    {(analytics.best_sellers ?? []).length === 0 ? (
+                      <p className="mt-2 text-sm text-stone-600">
+                        No orders yet — best sellers appear here once customers
+                        start ordering.
+                      </p>
+                    ) : (
+                      <ul className="mt-4 space-y-3">
+                        {analytics.best_sellers.map((row, i) => (
+                          <li key={row.name} className="flex items-center gap-3 text-sm">
+                            <span className="w-5 shrink-0 text-center text-xs font-bold text-stone-400">
+                              {i + 1}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate font-medium">
+                              {row.name}
+                            </span>
+                            <span className="h-2 w-24 shrink-0 overflow-hidden rounded-full bg-stone-100 sm:w-32">
+                              <span
+                                className="block h-full rounded-full bg-orange-500"
+                                style={{
+                                  width: `${Math.max(6, (row.qty / maxBestSellerQty) * 100)}%`,
+                                }}
+                              />
+                            </span>
+                            <span className="w-16 shrink-0 text-right text-stone-500">
+                              {row.qty} sold
+                            </span>
+                            <span className="w-16 shrink-0 text-right font-semibold">
+                              {formatPaise(row.revenue_paise)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
+                    <h2 className="text-lg font-bold">Revenue — last 14 days</h2>
+                    <div className="mt-5 flex h-36 items-end gap-1.5">
+                      {(analytics.revenue_per_day ?? []).map((day) => (
+                        <div key={day.date} className="flex flex-1 flex-col items-center gap-1">
+                          <span className="text-[11px] font-semibold text-stone-700">
+                            {day.revenue_paise ? formatPaise(day.revenue_paise) : ""}
+                          </span>
+                          <div
+                            className="w-full max-w-8 rounded-t-md bg-orange-500"
+                            style={{
+                              height: `${Math.max(day.revenue_paise ? 10 : 3, (day.revenue_paise / maxDayRevenue) * 96)}px`,
+                            }}
+                            title={`${day.date}: ${formatPaise(day.revenue_paise)} · ${day.orders} orders`}
+                          />
+                          <span className="text-[10px] text-stone-400">
+                            {day.date.slice(5)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
+                    <h2 className="text-lg font-bold">Peak hours</h2>
+                    <p className="mt-1 text-sm text-stone-500">
+                      When your orders come in — plan staffing and prep around
+                      the tall bars.
+                    </p>
+                    <div className="mt-5 flex h-36 items-end gap-1">
+                      {(analytics.peak_hours ?? []).map((h) => (
+                        <div key={h.hour} className="flex flex-1 flex-col items-center gap-1">
+                          <span className="text-[10px] font-semibold text-stone-700">
+                            {h.orders || ""}
+                          </span>
+                          <div
+                            className={`w-full rounded-t-sm ${
+                              peakHour && h.hour === peakHour.hour && h.orders > 0
+                                ? "bg-orange-500"
+                                : "bg-green-600"
+                            }`}
+                            style={{
+                              height: `${Math.max(h.orders ? 10 : 3, (h.orders / maxPeakOrders) * 96)}px`,
+                            }}
+                            title={`${h.hour}:00 — ${h.orders} orders`}
+                          />
+                          <span className="text-[9px] text-stone-400">
+                            {h.hour}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </>
               )}
