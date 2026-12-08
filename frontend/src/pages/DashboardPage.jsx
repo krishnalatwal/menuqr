@@ -3,6 +3,8 @@ import { apiDelete, apiGet, apiPatch, apiPost, apiPut, API_BASE, withOutlet } fr
 import { useAuth } from "../lib/auth";
 import { rupeesToPaise, formatPaise, VEG_LABELS } from "../lib/format";
 import { uploadPhoto } from "../lib/photos";
+import { downloadMenuXlsx, downloadTemplateXlsx } from "../lib/menuFile";
+import MenuImportModal from "./MenuImportModal";
 import {
   DangerButton,
   ErrorBox,
@@ -1258,6 +1260,7 @@ export default function DashboardPage() {
   const [specialFor, setSpecialFor] = useState(null);
   const [specialPrice, setSpecialPrice] = useState("");
   const [translations, setTranslations] = useState({});
+  const [showImport, setShowImport] = useState(false);
 
   const loadAll = useCallback(async () => {
     setError("");
@@ -1491,6 +1494,27 @@ export default function DashboardPage() {
       loadAll();
     } catch (e) {
       setError(e.message);
+    }
+  }
+
+  async function exportMenu() {
+    try {
+      await downloadMenuXlsx(
+        `${restaurant.slug}-menu.xlsx`,
+        categories,
+        items,
+        translations,
+      );
+    } catch {
+      setError("Couldn't download the menu file — please try again.");
+    }
+  }
+
+  async function downloadTemplate() {
+    try {
+      await downloadTemplateXlsx("menuqr-menu-template.xlsx");
+    } catch {
+      setError("Couldn't download the template — please try again.");
     }
   }
 
@@ -1800,6 +1824,25 @@ export default function DashboardPage() {
 
           {tab === "menu" && (
             <div className="space-y-6">
+              <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-stone-200 bg-white p-4 shadow-sm">
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-bold">Bulk menu tools</p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-stone-500">
+                    Already have your menu in a spreadsheet? Import it — or
+                    export this menu, edit it, and import it back.
+                  </p>
+                </div>
+                <PrimaryButton onClick={() => setShowImport(true)}>
+                  Import menu
+                </PrimaryButton>
+                <GhostButton onClick={exportMenu}>
+                  Download menu as Excel
+                </GhostButton>
+                <GhostButton onClick={downloadTemplate}>
+                  Download template
+                </GhostButton>
+              </div>
+
               <form
                 onSubmit={addCategory}
                 className="flex gap-2 rounded-xl border border-dashed border-stone-300 bg-white p-3"
@@ -2350,6 +2393,16 @@ export default function DashboardPage() {
           )}
         </div>
       </div>
+
+      {showImport ? (
+        <MenuImportModal
+          outletId={outletId}
+          categories={categories}
+          items={items}
+          onClose={() => setShowImport(false)}
+          onImported={loadAll}
+        />
+      ) : null}
 
       {confirmDelete ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
