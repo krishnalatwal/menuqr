@@ -1,3 +1,38 @@
+// Fixed decorative QR-style mark (same motif as the sign-in brand panel).
+const QR_CELLS = [
+  1, 1, 1, 0, 1, 0, 1,
+  1, 0, 1, 0, 0, 1, 1,
+  1, 1, 1, 1, 0, 1, 0,
+  0, 0, 1, 0, 1, 0, 1,
+  1, 0, 1, 1, 1, 0, 0,
+  0, 1, 0, 1, 0, 1, 1,
+  1, 1, 0, 0, 1, 1, 1,
+];
+
+export function QrMark({ dark = false, className = "" }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={`grid w-24 grid-cols-7 gap-[3px] ${className}`}
+    >
+      {QR_CELLS.map((filled, i) => (
+        <span
+          key={i}
+          className={`aspect-square rounded-[2px] ${
+            filled
+              ? dark
+                ? "bg-green-800"
+                : "bg-white"
+              : dark
+                ? "bg-green-800/15"
+                : "bg-white/15"
+          }`}
+        />
+      ))}
+    </div>
+  );
+}
+
 export function Spinner() {
   return (
     <div className="flex items-center justify-center py-16">
@@ -32,10 +67,10 @@ export function Field({ label, hint, children }) {
 export const inputClass =
   "w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-green-700 focus:ring-2 focus:ring-green-700/20";
 
-export function PrimaryButton({ children, ...props }) {
+export function PrimaryButton({ children, className = "", ...props }) {
   return (
     <button
-      className="rounded-lg bg-green-700 px-4 py-2 text-sm font-semibold text-white hover:bg-green-800 disabled:opacity-50"
+      className={`rounded-lg bg-green-700 px-4 py-2 text-sm font-semibold text-white hover:bg-green-800 disabled:opacity-50 ${className}`}
       {...props}
     >
       {children}
@@ -43,10 +78,10 @@ export function PrimaryButton({ children, ...props }) {
   );
 }
 
-export function GhostButton({ children, ...props }) {
+export function GhostButton({ children, className = "", ...props }) {
   return (
     <button
-      className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-50"
+      className={`rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-50 ${className}`}
       {...props}
     >
       {children}
@@ -54,10 +89,10 @@ export function GhostButton({ children, ...props }) {
   );
 }
 
-export function DangerButton({ children, ...props }) {
+export function DangerButton({ children, className = "", ...props }) {
   return (
     <button
-      className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+      className={`rounded-lg border border-red-200 bg-white px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 ${className}`}
       {...props}
     >
       {children}

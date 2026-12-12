@@ -25,9 +25,25 @@ export function AuthProvider({ children }) {
 
   async function signUp(email, password) {
     if (!supabase) throw new Error("Supabase is not configured yet.");
-    const { data, error } = await supabase.auth.signUp({ email, password });
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: {
+        // After clicking the confirmation link the owner lands straight on
+        // the dashboard instead of having to sign in again. This URL must
+        // be allow-listed in Supabase → Authentication → URL Configuration
+        // → Redirect URLs.
+        emailRedirectTo: `${window.location.origin}/dashboard`,
+      },
+    });
     if (error) throw error;
     return data;
+  }
+
+  async function resendConfirmation(email) {
+    if (!supabase) throw new Error("Supabase is not configured yet.");
+    const { error } = await supabase.auth.resend({ type: "signup", email });
+    if (error) throw error;
   }
 
   async function signIn(email, password) {
@@ -47,7 +63,15 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, configured, signUp, signIn, signOut }}
+      value={{
+        user,
+        loading,
+        configured,
+        signUp,
+        signIn,
+        signOut,
+        resendConfirmation,
+      }}
     >
       {children}
     </AuthContext.Provider>
