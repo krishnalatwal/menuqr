@@ -9,6 +9,18 @@ work (veg tags, spice levels, prices in rupees).
 This is the restaurant-owner side of food: Crave is the customer's ordering
 app, MenuQR is the restaurant's tool.
 
+**Live demo:** https://menuqr-krishnalatwalofficial-3604s-projects.vercel.app
+(backend: https://menuqr-gs0r.onrender.com — Render's free tier sleeps after
+inactivity, so the first request may take ~30 seconds to wake it.)
+
+## Status
+
+Launched live on 2026-12-13 with Phases 1–4 merged to `main`. The frontend
+is deployed on Vercel and the backend on Render, both on free tiers with no
+card on file. Owner-side phone checks (a real test order, the printed QR
+target, and the UPI / WhatsApp details in Profile) are still pending, so
+treat the live deployment as a working launch, not a finished product.
+
 ## What it does
 
 ### Phase 1 — the menu
@@ -57,8 +69,17 @@ app, MenuQR is the restaurant's tool.
 - **Analytics v2:** best sellers by day, revenue by day, and peak hours —
   built from the orders table, per outlet
 
+### Phase 4 — grow and retain
+- **Menu import / export:** bring an existing menu in instead of typing
+  every dish by hand, and export it back out
+- **Stock tracking:** keep an eye on quantities, not just an in-stock toggle
+- **Takeaway orders:** ordering is no longer table-only
+- **Coupons:** discount codes customers can apply when ordering
+- **Loyalty:** repeat-customer loyalty built into the ordering flow
+- **Ratings:** customers can rate their experience after ordering
+
 Out of scope on purpose: full WhatsApp ordering, card/gateway payments,
-delivery/rider tracking, loyalty points, GST invoicing.
+delivery/rider tracking, GST invoicing.
 
 ## Stack — all free, no card
 
@@ -192,6 +213,10 @@ python test_smoke.py
    it (Render dashboard → Environment) so QR codes point at the live menu.
 
 ## API
+
+The table below lists the core menu routes. Ordering, kitchen/staff,
+coupons, loyalty and the other Phase 2–4 routes live in the backend route
+modules (`backend/routes_*.py`) and are not repeated here.
 
 | Method | Route | Auth | What it does |
 | --- | --- | --- | --- |
